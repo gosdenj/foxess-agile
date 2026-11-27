@@ -175,6 +175,19 @@ class ForecastAccuracyTest(unittest.TestCase):
         forecast = learning.pv_forecast(state, [10.0], [{"start": NOON}], TZ)
         self.assertEqual(forecast, [6.0])
 
+    def test_a_forecast_that_has_been_stored_still_teaches_the_bias(self):
+        """A forecast that has been through storage has string keys.
+
+        The forecast is remembered in the model and read back from Home
+        Assistant's storage, and JSON has no other kind of key.  A forecast
+        looked up by number against string keys finds nothing, and the bias
+        would never be learned.
+        """
+        state = learning.new_state()
+        learning.update_pv(state, {"24": 10.0}, {NOON_SLOT: 6.0})
+        self.assertLess(state["pv_bias"][NOON_SLOT], 0.0)
+        self.assertEqual(state["pv_bias_seen"][NOON_SLOT], 1)
+
 
 class DumpOutcomeTest(unittest.TestCase):
     """Did the last dump pay?"""

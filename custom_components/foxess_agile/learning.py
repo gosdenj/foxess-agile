@@ -47,6 +47,11 @@ def new_state() -> dict[str, Any]:
         "dump_score": 0.0,
         "dump_seen": 0,
         "days": 0,
+        # The day the model was last taught about, so it is taught once.
+        "learned": None,
+        # The forecasts that were made, by day and by half hour, so that
+        # tomorrow they can be judged against what the sky actually did.
+        "pv_forecast": {},
     }
 
 
@@ -64,6 +69,8 @@ def load_state(stored: dict[str, Any] | None) -> dict[str, Any]:
         if len(values) != SLOTS_PER_DAY:
             values = (values + [0.0] * SLOTS_PER_DAY)[:SLOTS_PER_DAY]
         state[key] = values
+    if not isinstance(state.get("pv_forecast"), dict):
+        state["pv_forecast"] = {}
     return state
 
 
@@ -152,9 +159,21 @@ def update_pv(state: dict[str, Any], forecast: dict[int, float],
               actual: dict[int, float]) -> None:
     """Fold a day's realised sunlight in against what was forecast.
 
-    ``forecast`` and ``actual`` are keyed by clock slot.
+    ``forecast`` and ``actual`` are keyed by clock slot.  The keys may be
+    strings as well as numbers: a forecast that has been through storage
+    comes back with string keys, because JSON has no other kind of key.
     """
-    forecast_total = sum(max(0.0, v) for v in (forecast or {}).values())
+    # The forecast's keys are normalised here, because a forecast that has
+    # been saved and read back has string keys and the lookup below is by
+    # number.  Without this the per-slot bias is never learned.
+    expected_by_slot: dict[int, float] = {}
+    for key, value in (forecast or {}).items():
+        try:
+            expected_by_slot[int(key)] = float(value)
+        except (TypeError, ValueError):
+            continue
+
+    forecast_total = sum(max(0.0, v) for v in expected_by_slot.values())
     actual_total = sum(max(0.0, v) for v in (actual or {}).values())
     if forecast_total > 0.05:
         ratio = actual_total / forecast_total
@@ -174,7 +193,7 @@ def update_pv(state: dict[str, Any], forecast: dict[int, float],
             continue
         if not 0 <= slot < SLOTS_PER_DAY:
             continue
-        expected = (forecast or {}).get(slot)
+        expected = expected_by_slot.get(slot)
         if expected is None or expected <= 0.02:
             continue
         error = max(0.0, float(value)) - expected

@@ -145,6 +145,8 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._async_poll_inverter(data)
             await self._async_poll_tariff(data)
             await self._async_poll_sky(data)
+            await self._async_record_forecast()
+            await self._async_learn_from_readings()
             await self._async_make_plan(data)
             await self._async_maybe_write(data)
         except Exception as exc:  # noqa: BLE001 - a poll must not crash the app
@@ -469,6 +471,81 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.data = {**self.data, "mode": mode}
 
     # -- the learning ---------------------------------------------------------
+
+    async def _async_learn_from_readings(self) -> None:
+        """Fold yesterday's readings into the learned model.
+
+        The meter's readings for a day settle overnight, so the model is
+        taught about yesterday rather than about today, and only once.
+
+        Without this the model never learns anything: the confidence score
+        would stay at zero and the dump gate would hold every dump back for
+        ever.
+        """
+        now = datetime.now(self.tz)
+        yesterday = now.date() - timedelta(days=1)
+        key = yesterday.isoformat()
+        if self.model.get("learned") == key:
+            return
+
+        mpan = str(self.data.get("mpan") or "")
+        serial = str(self.data.get("meter_serial") or "")
+        if not mpan or not serial:
+            return
+
+        start = datetime.combine(yesterday, datetime.min.time(), self.tz)
+        end = start + timedelta(days=1)
+        try:
+            readings = await self.hass.async_add_executor_job(
+                self.octopus.consumption, mpan, serial, start, end)
+        except OctopusError as exc:
+            _LOGGER.debug("the meter's readings could not be read: %s", exc)
+            return
+
+        observations = [
+            {"slot": learning.clock_slot(r["start"], self.tz), "kwh": r["kwh"]}
+            for r in readings
+        ]
+        if not observations:
+            return
+        learning.update_load(self.model, observations)
+        day_total = sum(o["kwh"] for o in observations)
+        learning.update_scale(self.model, day_total,
+                              learning.profile_total(self.model))
+
+        # What the sun actually did, against what was forecast for it.
+        forecast = (self.model.get("pv_forecast") or {}).get(key) or {}
+        actual = await self.hass.async_add_executor_job(
+            self.foxess.hourly_pv, yesterday.year, yesterday.month,
+            yesterday.day)
+        if forecast and actual:
+            # The report gives the sun by the hour; the model wants the half
+            # hour, so the hour's energy is shared between its two halves.
+            by_slot: dict[int, float] = {}
+            for hour, value in actual.items():
+                by_slot[hour * 2] = value / 2.0
+                by_slot[hour * 2 + 1] = value / 2.0
+            learning.update_pv(self.model, forecast, by_slot)
+
+        self.model["learned"] = key
+        await self._async_save_model()
+
+    async def _async_record_forecast(self) -> None:
+        """Keep the forecast, so tomorrow it can be judged against reality.
+
+        The forecast is judged against what the sky actually did, so it has
+        to be remembered rather than fetched again - the forecast that comes
+        back tomorrow is a different forecast.
+        """
+        forecast = getattr(self, "_forecast", {}) or {}
+        half = forecast.get("half_hourly_kwh") or {}
+        kept = self.model.setdefault("pv_forecast", {})
+        for day, values in half.items():
+            kept[day] = {str(index): value for index, value in enumerate(values)}
+        # A fortnight is plenty: only yesterday is ever needed.
+        if len(kept) > 14:
+            for day in sorted(kept)[:-14]:
+                kept.pop(day, None)
 
     async def async_learn(self, observations: list[dict[str, Any]],
                           pv_forecast: dict[int, float],

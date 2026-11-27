@@ -607,12 +607,14 @@ class Octopus:
     # -- consumption -------------------------------------------------------
 
     def consumption(self, mpan: str, meter_serial: str,
-                    start: datetime, end: datetime) -> list[dict]:
+                    start: datetime, end: datetime,
+                    direction: str = "import") -> list[dict]:
         """Half-hourly readings between two times.
 
         Each reading is ``{'start': datetime, 'to': datetime, 'kwh': float}``
-        in UTC.  A NEGATIVE reading is export rather than import, and is
-        skipped rather than summed.
+        in UTC.  A NEGATIVE reading is export rather than import; with
+        ``direction`` set to ``"export"`` those are the readings returned,
+        as positive amounts, and the import readings are left out.
 
         The window is cut out of the latest page rather than asked for
         directly: a query bounded by ``period_from`` and ``period_to`` comes
@@ -628,7 +630,7 @@ class Octopus:
         last = _to_utc(end, self.tz)
         payload = self._get(base + "?page_size=1000")
         rows = (payload or {}).get("results") or []
-        readings = self._readings(rows)
+        readings = self._readings(rows, direction)
         inside = [r for r in readings if first <= r["start"] < last]
         if inside:
             return inside
@@ -639,7 +641,7 @@ class Octopus:
                   "order_by": "period", "page_size": "250"}
         payload = self._get(base + "?" + urllib.parse.urlencode(params))
         rows = (payload or {}).get("results") or []
-        readings = self._readings(rows)
+        readings = self._readings(rows, direction)
         if rows and not readings:
             raise OctopusError(
                 f"the meter returned {len(rows)} readings but none could be "
@@ -647,17 +649,37 @@ class Octopus:
         return [r for r in readings if first <= r["start"] < last]
 
     @staticmethod
-    def _readings(rows: list) -> list[dict]:
-        """The API's consumption rows, as ``{'start', 'to', 'kwh'}``."""
+    def _readings(rows: list, direction: str = "import") -> list[dict]:
+        """The API's consumption rows, as ``{'start', 'to', 'kwh'}``.
+
+        A NEGATIVE reading is export rather than import.  For the import
+        direction those rows are skipped; for the export direction they are
+        the ones wanted, and they come back as positive amounts.
+
+        The same period can come back twice - the API repeats a page at the
+        boundary - so a period that has already been seen is only counted
+        once.  Counting it twice would double the energy.
+        """
         readings = []
+        seen: set = set()
         for row in rows:
             if not isinstance(row, dict):
                 continue
             kwh = _number(row.get("consumption"))
             start = _as_datetime(row.get("interval_start"))
             end = _as_datetime(row.get("interval_end"))
-            if kwh is None or kwh < 0 or start is None or end is None:
+            if kwh is None or start is None or end is None:
                 continue
+            if direction == "export":
+                if kwh >= 0:
+                    continue
+                kwh = -kwh
+            elif kwh < 0:
+                continue
+            key = (start, end)
+            if key in seen:
+                continue
+            seen.add(key)
             readings.append({"start": start, "to": end, "kwh": kwh})
         readings.sort(key=lambda r: r["start"])
         return readings

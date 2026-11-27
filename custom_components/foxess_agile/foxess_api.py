@@ -396,6 +396,35 @@ class FoxESS:
             out[day.isoformat()] = number
         return out
 
+    def hourly_pv(self, year: int, month: int, day: int) -> dict[int, float]:
+        """The array's production for each hour of a day, in kWh.
+
+        The report's "day" dimension gives one value per hour, in order, so
+        the first value is the first hour of the day.  The values are rounded
+        to a tenth of a kilowatt hour, so the hours add up to slightly more
+        or less than the day's total; the daily figure is the better one.
+        """
+        sn = self._require_sn()
+        result = self.request("/op/v0/device/report/query", {
+            "sn": sn,
+            "dimension": "day",
+            "variables": [PV_TOTAL_VARIABLE],
+            "year": year,
+            "month": month,
+            "day": day,
+        }).get("result")
+        values = _report_values(result, PV_TOTAL_VARIABLE)
+        out: dict[int, float] = {}
+        for hour, value in enumerate(values[:24]):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number < 0:
+                continue
+            out[hour] = number
+        return out
+
     def pv_history(self, months: int = 2,
                    today: date | None = None) -> dict[str, float]:
         """The array's daily production over the last few months.
