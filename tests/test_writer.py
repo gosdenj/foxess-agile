@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from _support import load_module
 
 writer = load_module("writer")
+foxess_api = load_module("foxess_api")
 
 TZ = ZoneInfo("Europe/London")
 
@@ -195,6 +196,100 @@ class ValidateTest(unittest.TestCase):
         self.assertTrue(problems)
         self.assertTrue(any("ends before it starts" in problem
                             for problem in problems), problems)
+
+
+class WriteTest(unittest.TestCase):
+    """Writing to the inverter, and proving it took."""
+
+    def test_a_write_that_takes_is_verified(self):
+        """The schedule that comes back is the one that was sent."""
+        device = FakeDevice()
+        report = writer.write(device, [group(10, 0, 11, 0)])
+        self.assertTrue(report["verified"])
+        self.assertEqual(report["written"], 1)
+        self.assertEqual(len(device.groups), 1)
+
+    def test_a_refused_write_is_an_error(self):
+        """A schedule the inverter will not take is not a schedule."""
+        device = FakeDevice(refuse=True)
+        with self.assertRaises(writer.WriteError) as caught:
+            writer.write(device, [group(10, 0, 11, 0)])
+        self.assertIn("refused", str(caught.exception))
+
+    def test_a_write_that_did_not_take_is_an_error(self):
+        """A write that answers 'yes' but changes nothing is caught.
+
+        The device accepts the schedule and then holds something else. The
+        integration has to say so rather than believe the reply.
+        """
+        device = FakeDevice()
+        device.answer_with = [group(10, 0, 11, 0, fd_soc=40)]
+        with self.assertRaises(writer.WriteError) as caught:
+            writer.write(device, [group(10, 0, 11, 0, fd_soc=95)])
+        self.assertIn("not the one that was sent", str(caught.exception))
+
+    def test_a_placeholder_group_does_not_count_as_a_failure(self):
+        """The device drops its own placeholder groups, and that is fine.
+
+        The placeholders are the groups the inverter pre-allocates. They are
+        dropped on the way in, so comparing what was handed in with what came
+        back would report a failure that had not happened.
+        """
+        device = FakeDevice()
+        groups = [group(10, 0, 11, 0)]
+        groups.append({"startHour": 0, "startMinute": 0, "endHour": 0,
+                       "endMinute": 0, "workMode": "Invalid", "enable": 0,
+                       "extraParam": {}})
+        report = writer.write(device, groups)
+        self.assertTrue(report["verified"])
+
+    def test_overlapping_windows_are_refused_for_a_plan(self):
+        """A plan says what the inverter does at every moment.
+
+        Two windows that overlap and say different things are a
+        contradiction, so the plan is refused rather than written.
+        """
+        device = FakeDevice()
+        overlapping = [group(0, 0, 23, 59), group(10, 0, 11, 0)]
+        with self.assertRaises(writer.WriteError) as caught:
+            writer.write(device, overlapping)
+        self.assertIn("overlaps", str(caught.exception))
+
+    def test_overlapping_windows_are_allowed_for_a_restore(self):
+        """A restore puts back what was there, overlapping or not.
+
+        FoxESS's own app writes a full-day SelfUse group over the narrower
+        ones, and that is what the inverter is running. A restore that
+        refused them would not be a restore.
+        """
+        device = FakeDevice()
+        overlapping = [group(0, 0, 23, 59), group(10, 0, 11, 0)]
+        report = writer.write(device, overlapping, allow_overlaps=True)
+        self.assertTrue(report["verified"])
+        self.assertEqual(len(device.groups), 2)
+
+
+class FakeDevice:
+    """An inverter that remembers what it was told."""
+
+    def __init__(self, refuse: bool = False) -> None:
+        self.refuse = refuse
+        self.groups: list[dict] = []
+        self.answer_with: list[dict] | None = None
+        self.written: list[dict] | None = None
+
+    def scheduler_set(self, groups: list[dict]) -> None:
+        """Take the schedule, or refuse it."""
+        if self.refuse:
+            raise foxess_api.FoxESSError(40257, "the schedule was refused", "")
+        self.written = groups
+        self.groups = foxess_api.normalise_groups(groups)
+
+    def scheduler_get(self) -> dict:
+        """What is on the inverter now."""
+        return {"groups": self.answer_with if self.answer_with is not None
+                else self.groups,
+                "properties": {}, "maxGroupCount": 96}
 
 
 if __name__ == "__main__":

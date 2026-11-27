@@ -27,7 +27,7 @@ from .const import (
     ACTION_HOLD_NO_EXPORT,
     ACTION_HOLD_NO_IMPORT,
 )
-from .foxess_api import FoxESSError
+from .foxess_api import FoxESSError, normalise_groups
 
 #: The work modes that hold the battery rather than force it either way.
 HOLD_MODES = (ACTION_HOLD, ACTION_HOLD_NO_EXPORT, ACTION_HOLD_NO_IMPORT)
@@ -316,11 +316,21 @@ def _merge_pair(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return windows[:best] + [merged] + windows[best + 2:]
 
 
-def validate(groups: list[dict]) -> list[str]:
+def validate(groups: list[dict], allow_overlaps: bool = False) -> list[str]:
     """The problems that would make the inverter refuse the schedule.
 
     Every one of these has been seen to come back as ``errno 40257`` with no
     useful message, so they are checked here first.
+
+    Overlapping windows are a problem for a *plan*, because a plan is meant to
+    say what the inverter does at every moment and two windows saying
+    different things is a contradiction. They are not a problem for a
+    *restore*: the schedule being restored is the one the device was already
+    running, and FoxESS's own app writes overlapping windows - the
+    full-day ``SelfUse`` group over three narrower ones is what the app
+    leaves on the inverter. Refusing to put back what was there would take
+    away the safety net exactly when it is needed, so the caller says
+    ``allow_overlaps`` when it is restoring.
     """
     problems: list[str] = []
     if not groups:
@@ -343,6 +353,8 @@ def validate(groups: list[dict]) -> list[str]:
                             f"target {fd_soc}%")
         if params.get("fdPwr", 0) <= 0:
             problems.append(f"{label}: the power must not be zero")
+    if allow_overlaps:
+        return problems
     for index, group in enumerate(groups):
         start = group["startHour"] * 60 + group["startMinute"]
         end = group["endHour"] * 60 + group["endMinute"]
@@ -374,18 +386,27 @@ def _comparable(groups: list[dict]) -> list[tuple]:
     return sorted(out)
 
 
-def write(foxess: Any, groups: list[dict]) -> dict[str, Any]:
+def write(foxess: Any, groups: list[dict],
+          allow_overlaps: bool = False) -> dict[str, Any]:
     """Write the schedule and prove it took.
 
     Returns a report. Raises WriteError when the write is refused or when the
     read-back does not match, because a schedule that was not applied is not
     a schedule.
+
+    ``allow_overlaps`` is for putting back a schedule that was already on the
+    inverter: the device's own app writes overlapping windows, and a restore
+    that refused them would not be a restore.
     """
-    problems = validate(groups)
+    # What goes on the wire. The device's own placeholder groups are dropped
+    # here, and the checks below are made against what will actually be
+    # written rather than against what was handed in.
+    payload = normalise_groups(groups)
+    problems = validate(payload, allow_overlaps=allow_overlaps)
     if problems:
         raise WriteError("; ".join(problems))
     try:
-        foxess.scheduler_set(groups)
+        foxess.scheduler_set(payload)
     except FoxESSError as exc:
         raise WriteError(f"the inverter refused the schedule: {exc}") from exc
 
@@ -395,11 +416,11 @@ def write(foxess: Any, groups: list[dict]) -> dict[str, Any]:
         raise WriteError(f"the schedule was written but could not be read "
                          f"back: {exc}") from exc
 
-    written = _comparable(groups)
+    written = _comparable(payload)
     read_back = _comparable(back.get("groups") or [])
     if written != read_back:
         raise WriteError(
             "the inverter accepted the schedule but the schedule on the "
             f"inverter is not the one that was sent ({len(written)} windows "
             f"sent, {len(read_back)} read back)")
-    return {"written": len(groups), "verified": True}
+    return {"written": len(payload), "verified": True}

@@ -420,12 +420,18 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return report
 
     async def async_restore(self) -> bool:
-        """Put the schedule back as it was."""
+        """Put the schedule back as it was.
+
+        The schedule being restored is the one the device was already
+        running, which may well have overlapping windows - FoxESS's own app
+        writes them - so the restore does not refuse them.
+        """
         stored = await self.backup_store.async_load()
         groups = (stored or {}).get("groups") or []
         if not groups:
             return False
-        await self.hass.async_add_executor_job(write, self.foxess, groups)
+        await self.hass.async_add_executor_job(
+            write, self.foxess, groups, True)
         return True
 
     async def async_set_mode(self, mode: str) -> None:

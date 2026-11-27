@@ -207,6 +207,24 @@ cheap band**, and it already fills the battery. Under Flux the software's
 import-side job is therefore not "find the cheap band" — that is fixed — but
 "decide how much to hold for the peak, and when to release it".
 
+**What the device reads back** (measured again on 27 November 2026, from
+`/op/v3/device/scheduler/get`, with no write):
+
+- The groups come back with `extraParam` as a nested object of **floats**, and
+  with **no `enable` field at all**. The writer's read-back comparison
+  therefore has to ignore `enable` and treat `5000` and `5000.0` as the same
+  thing — which it does.
+- The device **stores the window bounds exactly as they are given**: the app's
+  own four groups use two different conventions, `02:00 → 05:00` and
+  `13:00 → 14:59`, and neither has been adjusted. So a window written as
+  `02:00 → 04:59` will come back as `02:00 → 04:59`.
+- The full-day group is `00:00 → 23:59`, which says the end is **the last
+  minute included** rather than an exclusive boundary. That is the convention
+  the writer uses: a half hour ending at 04:00 becomes `03:59`.
+
+The read-back comparison is therefore sound. What is still unknown is what the
+device *accepts* — §6's five tests.
+
 ### 2.5 The Octopus account
 
 From `GET /v1/accounts/A-3B178E7A/`:
