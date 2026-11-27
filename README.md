@@ -138,6 +138,25 @@ Every key is optional:
 | `plan_entity` | the entity holding the plan's slots |
 | `services` | override the services the buttons call |
 
+The card expects these entity ids, all of which the integration creates:
+
+| Entity | Shows |
+|---|---|
+| `sensor.foxess_agile_current_import_rate` | the price of importing now |
+| `sensor.foxess_agile_current_export_rate` | the price of exporting now |
+| `sensor.foxess_agile_next_action` | what the plan says next |
+| `sensor.foxess_agile_dump_decision` | dump, or held back, and why |
+| `sensor.foxess_agile_dump_confidence` | how much the forecast is trusted |
+| `sensor.foxess_agile_battery_soc` | the battery's state of charge |
+| `sensor.foxess_agile_pv_forecast_today` | the sunlight forecast for today |
+| `sensor.foxess_agile_pv_forecast_tomorrow` | the sunlight forecast for tomorrow |
+| `sensor.foxess_agile_estimated_saving` | what the plan is worth |
+| `sensor.foxess_agile_plan_state` | the mode, and the plan's slots |
+| `sensor.foxess_agile_active_tariff` | the tariff the house is on |
+
+The card finds them by name as well as by id, so it keeps working if Home
+Assistant ever names them differently.
+
 ## Safety
 
 - **Nothing is written for seven days.** The integration starts in a dry run

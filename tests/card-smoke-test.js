@@ -323,6 +323,38 @@ setTimeout(() => {
   check("uses subscribeEntityStateChanges when it is there", entityHass.subscriptions.some((s) => s.startsWith("entity:")));
   check("does not also use state_changed", !entityHass.subscriptions.includes("state_changed"));
 
+  console.log("9. entity ids that Home Assistant named differently");
+  const renamed = new Klass();
+  renamed.setConfig({ type: "custom:foxess-agile-card" });
+  const renamedStates = JSON.parse(JSON.stringify(FULL_STATES));
+  // Home Assistant renames the entities: the integration's own prefix is
+  // gone and the "current_" has been dropped.
+  renamedStates["sensor.foxess_agile_import_rate"] = renamedStates["sensor.foxess_agile_current_import_rate"];
+  delete renamedStates["sensor.foxess_agile_current_import_rate"];
+  renamedStates["sensor.foxess_agile_export_rate"] = renamedStates["sensor.foxess_agile_current_export_rate"];
+  delete renamedStates["sensor.foxess_agile_current_export_rate"];
+  renamed.hass = makeHass(renamedStates);
+  renamed.render();
+  const renamedHtml = renamed.querySelector(".agile-body").innerHTML;
+  check("finds the import rate under its new name", renamedHtml.includes("26.65p"));
+  check("finds the export rate under its new name", renamedHtml.includes("11.06p"));
+
+  const unrelated = new Klass();
+  unrelated.setConfig({ type: "custom:foxess-agile-card" });
+  const unrelatedStates = JSON.parse(JSON.stringify(FULL_STATES));
+  unrelatedStates["sensor.somebody_elses_import_rate"] = {
+    entity_id: "sensor.somebody_elses_import_rate",
+    state: "99.99",
+    attributes: { rate_kind: "half-hourly" },
+  };
+  unrelatedStates["sensor.foxess_agile_import_rate"] = unrelatedStates["sensor.foxess_agile_current_import_rate"];
+  delete unrelatedStates["sensor.foxess_agile_current_import_rate"];
+  unrelated.hass = makeHass(unrelatedStates);
+  unrelated.render();
+  const unrelatedHtml = unrelated.querySelector(".agile-body").innerHTML;
+  check("prefers this integration's entity over another's", unrelatedHtml.includes("26.65p"));
+  check("does not show the other integration's rate", !unrelatedHtml.includes("99.99p"));
+
   console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
   process.exit(failures === 0 ? 0 : 1);
 }, 10);

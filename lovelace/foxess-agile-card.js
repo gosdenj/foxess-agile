@@ -583,7 +583,53 @@ class FoxESSAgileCard extends HTMLElement {
   /** The entity id for a short name, after any override. */
   _entity(name) {
     const override = (this._config && this._config.entities) || {};
-    return override[name] || DEFAULT_ENTITIES[name] || null;
+    const configured = override[name] || DEFAULT_ENTITIES[name] || null;
+    if (!configured) {
+      return null;
+    }
+    if (!this._hass || !this._hass.states || this._hass.states[configured]) {
+      return configured;
+    }
+    // The integration sets its own entity ids, but Home Assistant has said
+    // that integrations should not, so the name may one day be different.
+    // Rather than show an empty card, look for the entity of the same kind
+    // whose name ends the same way.
+    return this._findBySuffix(configured) || configured;
+  }
+
+  /** An entity of the same domain whose name ends the same way. */
+  _findBySuffix(entityId) {
+    if (!this._hass || !this._hass.states) {
+      return null;
+    }
+    const dot = entityId.indexOf(".");
+    if (dot < 0) {
+      return null;
+    }
+    const domain = entityId.slice(0, dot);
+    const suffix = entityId.slice(dot + 1);
+    const bare = suffix.replace(/^current_/, "");
+    let other = null;
+    for (const id of Object.keys(this._hass.states)) {
+      if (id.indexOf(`${domain}.`) !== 0) {
+        continue;
+      }
+      const name = id.slice(dot + 1);
+      const matches = name === suffix
+        || name === bare
+        || name.endsWith(`_${suffix}`)
+        || name.endsWith(`_${bare}`);
+      if (!matches) {
+        continue;
+      }
+      if (id.indexOf("foxess_agile") !== -1) {
+        return id;
+      }
+      if (!other) {
+        other = id;
+      }
+    }
+    return other;
   }
 
   /** The service for a short name, after any override. */
