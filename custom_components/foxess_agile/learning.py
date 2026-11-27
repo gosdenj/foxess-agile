@@ -186,6 +186,45 @@ def update_pv(state: dict[str, Any], forecast: dict[int, float],
         state["pv_bias_seen"][slot] += 1
 
 
+def slot_trust(state: dict[str, Any], positions: list[int],
+               slots: list[dict[str, Any]], forecast: list[float],
+               tz: Any) -> dict[str, Any]:
+    """How much the forecast can be trusted at the half hours being dumped.
+
+    The per-slot bias is what the forecast has been getting wrong at that
+    half hour, in kWh: negative when the forecast has been promising more sun
+    than the sky delivers.  The ratio is that bias over the forecast itself,
+    which is what makes it comparable between a bright hour and a dim one.
+
+    ``positions`` are the slots being dumped, ``forecast`` the forecast for
+    the same slots before the bias was applied.
+    """
+    total = 0.0
+    counted = 0
+    samples = 0
+    for index in positions or []:
+        if index >= len(slots):
+            continue
+        start = slots[index].get("start")
+        if not start:
+            continue
+        clock = clock_slot(start, tz)
+        seen = state["pv_bias_seen"][clock]
+        if not seen:
+            continue
+        samples += seen
+        expected = forecast[index] if index < len(forecast) else 0.0
+        if expected <= 0.05:
+            continue
+        total += state["pv_bias"][clock] / expected
+        counted += 1
+    return {
+        "ratio": total / counted if counted else 0.0,
+        "slots": counted,
+        "samples": samples,
+    }
+
+
 def pv_forecast(state: dict[str, Any], raw: list[float], slots: list[dict[str, Any]],
                 tz: Any) -> list[float]:
     """The forecast sunlight for each slot, corrected by what has been learned.

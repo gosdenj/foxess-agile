@@ -86,6 +86,7 @@ def _dump_decision_attributes(data: dict[str, Any]) -> dict[str, Any]:
         "reason": dump.get("reason"),
         "dump_kwh": dump.get("dump_kwh"),
         "surplus_kwh": dump.get("surplus_kwh"),
+        "slot_trust": dump.get("slot_trust"),
     }
 
 

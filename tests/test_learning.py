@@ -213,6 +213,49 @@ class DumpOutcomeTest(unittest.TestCase):
         self.assertGreaterEqual(learning.confidence(state)["dump_factor"], 0.5)
 
 
+class SlotTrustTest(unittest.TestCase):
+    """What the forecast has been doing at one half hour."""
+
+    def test_an_hour_that_over_promises_is_not_trusted(self):
+        """The bias is what the forecast gets wrong, over the forecast.
+
+        Ten forecast, six delivered: the forecast has been promising 40 % more
+        sun than the sky gives at that hour, and the ratio says so.
+        """
+        state = learning.new_state()
+        for _ in range(5):
+            learning.update_pv(state, {NOON_SLOT: 10.0}, {NOON_SLOT: 6.0})
+        trust = learning.slot_trust(state, [0], [{"start": NOON}], [10.0], TZ)
+        self.assertEqual(trust["slots"], 1)
+        self.assertGreaterEqual(trust["samples"], 5)
+        self.assertLess(trust["ratio"], -0.35)
+        self.assertLess(trust["ratio"], 0.0)
+
+    def test_an_hour_the_forecast_gets_right_is_trusted(self):
+        """A forecast that delivers what it promised has a bias of nothing."""
+        state = learning.new_state()
+        for _ in range(5):
+            learning.update_pv(state, {NOON_SLOT: 10.0}, {NOON_SLOT: 10.0})
+        trust = learning.slot_trust(state, [0], [{"start": NOON}], [10.0], TZ)
+        self.assertAlmostEqual(trust["ratio"], 0.0, places=6)
+
+    def test_an_hour_that_has_never_been_checked_is_neutral(self):
+        """No samples means no opinion, not a bad one."""
+        state = learning.new_state()
+        trust = learning.slot_trust(state, [0], [{"start": NOON}], [10.0], TZ)
+        self.assertEqual(trust["slots"], 0)
+        self.assertEqual(trust["samples"], 0)
+        self.assertEqual(trust["ratio"], 0.0)
+
+    def test_a_dark_hour_is_not_counted(self):
+        """There is nothing to over-promise about in the dark."""
+        state = learning.new_state()
+        for _ in range(5):
+            learning.update_pv(state, {NOON_SLOT: 10.0}, {NOON_SLOT: 6.0})
+        trust = learning.slot_trust(state, [0], [{"start": NOON}], [0.0], TZ)
+        self.assertEqual(trust["slots"], 0)
+
+
 class ClockSlotTest(unittest.TestCase):
     """Which half hour of the day a moment falls in."""
 

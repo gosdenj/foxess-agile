@@ -235,6 +235,37 @@ class GateTest(unittest.TestCase):
         self.assertTrue(held["veto"])
         self.assertIn("trusted", held["reason"])
 
+    def test_the_gate_holds_the_dump_back_when_the_forecast_over_promises(self):
+        """A forecast that over-promises at that hour is not to be sold on.
+
+        The per-slot bias is what the forecast has been getting wrong at
+        that half hour. A forecast promising a third more sun than the sky
+        delivers is not one to sell on, however good it has been elsewhere.
+        """
+        result = selling_plan()
+        trusted = {"score": 0.9, "samples": 10, "dump_factor": 1.0}
+        allowed = planner.evaluate_dump(result, trusted, 5.0,
+                                        {"ratio": -0.1, "samples": 20})
+        self.assertEqual(allowed["decision"], "dump")
+
+        over = {"score": 0.9, "samples": 10, "dump_factor": 1.0}
+        held = planner.evaluate_dump(result, over, 5.0,
+                                     {"ratio": -0.45, "samples": 20})
+        self.assertEqual(held["decision"], "held back")
+        self.assertTrue(held["veto"])
+        self.assertIn("promising", held["reason"])
+
+    def test_a_single_bad_half_hour_does_not_veto_the_dump(self):
+        """The bias has to have been seen enough times to count.
+
+        One cloudy afternoon is weather, not a pattern.
+        """
+        result = selling_plan()
+        trusted = {"score": 0.9, "samples": 10, "dump_factor": 1.0}
+        held = planner.evaluate_dump(result, trusted, 5.0,
+                                     {"ratio": -0.45, "samples": 2})
+        self.assertEqual(held["decision"], "dump")
+
     def test_the_gate_dumps_when_the_forecast_is_trusted(self):
         """A trusted forecast and enough sun: the dump goes ahead."""
         result = selling_plan()

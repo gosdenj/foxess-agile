@@ -242,10 +242,21 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         result = await self.hass.async_add_executor_job(
             plan, priced_slots, load, pv, soc_kwh, self.capacity, self._settings())
 
+        # The surplus is the surplus at the hours the plan wants to dump, not
+        # over the whole day. A sunny morning does not make a cloudy export
+        # window safe, and a day with no export window at all has no surplus
+        # to speak of.
+        dump_slots = [index for index, slot in enumerate(result.get("slots") or [])
+                      if slot.get("to_grid_kwh", 0.0) > 0.01]
         surplus = sum(max(0.0, pv[index] - load[index])
-                      for index in range(min(len(pv), len(load))))
+                      for index in dump_slots
+                      if index < len(pv) and index < len(load))
+        trust = learning.slot_trust(self.model, dump_slots, priced_slots,
+                                    raw_pv, self.tz)
         confidence = learning.confidence(self.model)
-        dump = evaluate_dump(result, confidence, surplus)
+        dump = evaluate_dump(result, confidence, surplus, trust)
+        # How the forecast has been doing at those hours, for the card.
+        dump["slot_trust"] = round(float(trust.get("ratio", 0.0)), 3)
         result = apply_gate(result, dump)
 
         data["plan"] = result

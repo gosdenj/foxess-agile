@@ -82,6 +82,13 @@ DUMP_ALPHA = 0.2
 MIN_DUMP_CONFIDENCE = 0.35
 #: A forecast this far out is not trusted at all.
 CONFIDENCE_ERROR_LIMIT = 0.4
+#: How much more than the forecast the sun has been delivering at a half hour
+#: before that hour's forecast is not to be trusted. A forecast that has been
+#: promising a third more sun than the sky delivers is not one to sell on.
+MAX_SLOT_OVERPROMISE = 0.3
+#: How many times that half hour has to have been checked before the
+#: over-promising counts for anything.
+MIN_BIAS_SAMPLES = 5
 
 #: Where the learned model is kept.
 STORAGE_KEY = "learning"

@@ -36,6 +36,8 @@ from .const import (
     ACTION_HOLD_NO_IMPORT,
     CHARGE_EFFICIENCY,
     DISCHARGE_EFFICIENCY,
+    MAX_SLOT_OVERPROMISE,
+    MIN_BIAS_SAMPLES,
     MIN_DUMP_CONFIDENCE,
     POWER_LEVELS,
 )
@@ -341,16 +343,26 @@ def plan(slots: list[dict], load_kwh: list[float], pv_kwh: list[float],
 
 
 def evaluate_dump(result: dict[str, Any], confidence: dict[str, Any],
-                  surplus_kwh: float) -> dict[str, Any]:
+                  surplus_kwh: float,
+                  trust: dict[str, Any] | None = None) -> dict[str, Any]:
     """What the plan wants to dump, and whether it should.
 
     ``surplus_kwh`` is the sunlight the forecast says will be left over after
-    the house has had its share - the energy there would be to sell.
+    the house has had its share - the energy there would be to sell.  It is
+    the surplus at the hours the dump would happen, not over the whole day:
+    a sunny morning does not make a cloudy export window safe.
+
+    ``trust`` is what the forecast has been doing at those hours.  A forecast
+    that has been promising more sun than the sky delivers at that half hour
+    is not one to sell on, however good it has been elsewhere.
     """
     dumped = sum(slot.get("to_grid_kwh", 0.0) for slot in result.get("slots", []))
     score = float(confidence.get("score", 0.0))
     samples = int(confidence.get("samples", 0))
-    dump_factor = float(confidence.get("dump_factor", 0.5))
+    dump_factor = float(confidence.get("dump_factor", 1.0))
+    trust = trust or {}
+    ratio = float(trust.get("ratio", 0.0))
+    trust_samples = int(trust.get("samples", 0))
 
     if dumped <= 0.01:
         return {
@@ -378,6 +390,16 @@ def evaluate_dump(result: dict[str, Any], confidence: dict[str, Any],
             "confidence": score,
             "reason": (f"the forecast is {score:.0%} trusted, which is not "
                        f"enough to sell on its word"),
+            "veto": True,
+        }
+    if trust_samples >= MIN_BIAS_SAMPLES and ratio < -MAX_SLOT_OVERPROMISE:
+        return {
+            "decision": "held back",
+            "dump_kwh": 0.0,
+            "surplus_kwh": round(surplus_kwh, 2),
+            "confidence": score,
+            "reason": (f"the forecast has been promising {-ratio:.0%} more "
+                       f"sun than the sky delivers at that hour"),
             "veto": True,
         }
     if surplus_kwh <= 0.05:
