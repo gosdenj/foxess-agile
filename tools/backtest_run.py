@@ -163,8 +163,8 @@ def read_config(path: str) -> dict:
 # --- the meters -------------------------------------------------------------
 
 
-def meter_readings(client, mpan: str, serial: str, start: datetime,
-                   end: datetime) -> dict[datetime, float]:
+def meter_readings(client, base_url: str, mpan: str, serial: str,
+                   start: datetime, end: datetime) -> dict[datetime, float]:
     """The meter's half-hourly readings, keyed by the start of the interval.
 
     The readings are fetched a week at a time.  Asked for the whole period in
@@ -175,7 +175,7 @@ def meter_readings(client, mpan: str, serial: str, start: datetime,
     """
     if not mpan or not serial:
         return {}
-    base = (f"{client.REST}/electricity-meter-points/{urllib.parse.quote(mpan)}"
+    base = (f"{base_url}/electricity-meter-points/{urllib.parse.quote(mpan)}"
             f"/meters/{urllib.parse.quote(serial)}/consumption/")
     out: dict[datetime, float] = {}
     window = start
@@ -368,8 +368,8 @@ def day_slots(tariffs, import_series: list[dict], export_series: list[dict],
         for index, moment in enumerate(wanted):
             rebuilt.append({
                 "index": index,
-                "start": moment,
-                "end": moment + timedelta(minutes=30),
+                "start": moment.astimezone(tz),
+                "end": (moment + timedelta(minutes=30)).astimezone(tz),
                 "import_p": tariffs.band_rate(import_series, moment),
                 "export_p": tariffs.band_rate(export_series, moment),
             })
@@ -412,27 +412,35 @@ def reconstruct_load(slots: list[dict], grid: list[float], day_load: float,
     count = len(slots)
     if count == 0:
         return []
-    served = day_load - sum(grid)
-    base = max(0.0, served) / count
 
     # The battery can only have charged from the grid if it charged more than
     # the sun gave it.
     grid_charge_total = max(0.0, day_charge - day_pv)
     excess = []
     for index, value in enumerate(grid):
-        slot = index % 48
-        typical = occupancy.get(slot, 0.0)
+        typical = occupancy.get(slot_of_day(slots[index]), 0.0)
         excess.append(min(max(0.0, value - typical), HALF_HOUR_KWH))
     total_excess = sum(excess)
     scale = 1.0
     if grid_charge_total > 0.0 and total_excess > 0.0:
         scale = min(1.0, grid_charge_total / total_excess)
 
-    load = []
-    for index, value in enumerate(grid):
-        without_charging = value - excess[index] * scale
-        load.append(max(0.0, without_charging) + base)
-    return load
+    # The grid's part of the load, with the battery's charging taken out.
+    without = [max(0.0, value - excess[index] * scale)
+               for index, value in enumerate(grid)]
+
+    # What the sun and the battery served at home, spread evenly over the
+    # day, so that the day's total is the inverter's own register.
+    base = max(0.0, day_load - sum(without)) / count
+    return [value + base for value in without]
+
+
+def slot_of_day(slot: dict) -> int:
+    """Which half hour of the day a slot is, counting from midnight."""
+    start = slot.get("start")
+    if not start:
+        return 0
+    return start.hour * 2 + (1 if start.minute >= 30 else 0)
 
 
 def build_days(tariffs, solar, days: list[str], import_series: list[dict],
@@ -558,9 +566,10 @@ def main() -> int:
     # -- the meters -------------------------------------------------------
     print("Reading the meter ...")
     points = client.meter_points()
-    grid_readings = meter_readings(client, points["mpan"],
+    grid_readings = meter_readings(client, octopus_api.REST, points["mpan"],
                                     points["meter_serial"], start, end)
-    export_readings = meter_readings(client, points["export_mpan"],
+    export_readings = meter_readings(client, octopus_api.REST,
+                                      points["export_mpan"],
                                       points["export_meter_serial"],
                                       start, end)
     print(f"  {len(grid_readings)} import readings, "
@@ -616,7 +625,7 @@ def main() -> int:
     for name in TARIFFS:
         row = comparison[name]
         print(f"\n{name}")
-        print(f"  baseline   {money(row['planned_p'] - row['saving_p'])}"
+        print(f"  baseline   {money(row['planned_p'] + row['saving_p'])}"
               f" over {len(by_tariff[name])} days")
         print(f"  planned    {money(row['planned_p'])}")
         print(f"  saving     {money(row['saving_p'])}"

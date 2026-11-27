@@ -2,7 +2,7 @@
   "name": "FoxESS Agile Scheduler",
   "content_in_root": false,
   "render_readme": true,
-  "homeassistant": "2024.6.0",
+  "homeassistant": "2024.10.0",
   "zip_release": false,
   "filename": "lovelace/foxess-agile-card.js",
   "hide_default_branch": false
