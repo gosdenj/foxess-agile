@@ -105,18 +105,21 @@ class PlannerTest(unittest.TestCase):
     def test_the_value_ladder_keeps_energy_that_a_later_load_needs(self):
         """The house comes first: energy is kept rather than sold at a loss.
 
-        Slot 0 sells at 30p and buys at 37p.  Slot 1 has a 4 kWh load the
+        Slot 0 sells at 30p and buys at 37p.  Slot 1 has a 2 kWh load the
         battery would otherwise have to buy back at 37p.  Selling 0.53 kWh at
         30p to save 0.53 kWh of import at 37p is a loss, so the plan keeps it.
+
+        The battery holds 3.5 kWh and the reserve is 3 kWh, so it may spend
+        half a kilowatt hour on the house before it reaches the floor.
         """
-        result = plan([slot(0, 37, 30), slot(1, 37, 30)], load=[0.0, 4.0],
+        result = plan([slot(0, 37, 30), slot(1, 37, 30)], load=[0.0, 2.0],
                       soc=3.5)
         self.assertEqual(result["export_kwh"], 0.0)
         self.assertEqual(result["to_grid_kwh"], 0.0)
-        # The battery served the house; the grid made up the 0.5 kWh it could
-        # not, at 37p.
-        self.assertAlmostEqual(result["import_kwh"], 0.5, places=3)
-        self.assertAlmostEqual(result["cost_p"], 18.5, places=2)
+        # The battery served the house with the half a kilowatt hour it had
+        # above the reserve; the grid made up the rest, at 37p.
+        self.assertAlmostEqual(result["import_kwh"], 1.5, places=3)
+        self.assertAlmostEqual(result["cost_p"], 55.5, places=2)
 
     def test_the_value_ladder_in_a_single_slot_keeps_the_surplus(self):
         """The house comes first: the surplus is kept rather than sold.
@@ -164,19 +167,40 @@ class PlannerTest(unittest.TestCase):
     def test_the_house_is_never_left_in_the_dark(self):
         """A load the battery cannot cover is imported, never refused.
 
-        The load is 4 kWh and the battery holds 3 kWh.  The actions with an
-        import limit of zero - "hold_no_import" and "discharge" - cannot serve
-        the house, so the planner must not pick one of them; the chosen action
-        allows the import and the load is met in full.
+        The load is 4 kWh and the battery holds 5 kWh, of which 3 kWh is the
+        reserve and may not be spent - so the battery serves 2 kWh and the
+        grid makes up the other 2.  The actions with an import limit of zero
+        - "hold_no_import" and "discharge" - cannot serve the house, so the
+        planner must not pick one of them; the chosen action allows the
+        import and the load is met in full.
         """
-        planned = plan([slot(0, 30, 30)], load=[4.0], soc=3.0)["slots"][0]
+        planned = plan([slot(0, 30, 30)], load=[4.0], soc=5.0)["slots"][0]
         self.assertNotIn(planned["mode"], ("hold_no_import", "discharge"))
         self.assertGreater(planned["import_limit_w"], 0)
         # The house was served by the battery and the grid, between them.
         from_battery = (planned["soc_start"] - planned["soc_end"]) \
             / 100.0 * CAPACITY
+        self.assertAlmostEqual(from_battery, 2.0, places=3)
         self.assertAlmostEqual(planned["import_kwh"] + from_battery, 4.0,
                                places=3)
+
+    def test_the_battery_stops_serving_the_house_at_the_reserve(self):
+        """The reserve is a floor on discharging, not only on exporting.
+
+        ``minSocOnGrid`` is what the inverter keeps back for a power cut, so
+        a battery sitting on the reserve does not discharge at all: the grid
+        covers the house.  A battery that is *already* below the reserve
+        serves what it has, because it cannot un-cross the floor.
+        """
+        # On the reserve: the grid covers the whole load.
+        on_reserve = plan([slot(0, 30, 30)], load=[1.0], soc=3.0)["slots"][0]
+        self.assertAlmostEqual(on_reserve["import_kwh"], 1.0, places=3)
+        self.assertAlmostEqual(on_reserve["soc_end"], 30.0, places=1)
+
+        # Below the reserve: the battery serves what it has.
+        below = plan([slot(0, 30, 30)], load=[1.0], soc=2.5)["slots"][0]
+        self.assertAlmostEqual(below["import_kwh"], 0.0, places=3)
+        self.assertAlmostEqual(below["soc_end"], 15.0, places=1)
 
     def test_the_same_inputs_give_the_same_plan(self):
         """The planner is deterministic: the same input, the same plan."""

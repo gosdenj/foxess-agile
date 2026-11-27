@@ -119,9 +119,26 @@ def step(b_in: float, load: float, pv: float, action: dict[str, Any],
         grid_charge = min(kw * HALF_HOUR, room)
         battery += eta_c * grid_charge
 
-    # The battery serves the house. This is before anything is exported, which
-    # is the whole point: a kWh used at home is worth more than a kWh sold.
-    to_load = min(battery, max(0.0, load))
+    # The battery serves the house, and it serves it down to the floor.
+    # Below the floor the inverter stops discharging - that is what
+    # ``minSocOnGrid`` means - and the grid takes over the house instead.
+    #
+    # This has to be modelled here as well as in the program over the states
+    # of charge, because the two have to agree: when the program thought the
+    # battery stopped at the floor and the plan let it serve the house all
+    # the way down, the program was working from a state of charge the
+    # battery was never going to be in, and it sold energy it should have
+    # kept.
+    #
+    # A battery that is *already* below the floor - because it was left
+    # there, or because the inverter's own floor is lower - serves what it
+    # has, because it cannot un-cross the floor and a battery that stops
+    # with the house in the dark helps nobody.
+    if battery >= floor:
+        usable = battery - floor
+    else:
+        usable = battery
+    to_load = min(usable, max(0.0, load))
     battery -= to_load
     load_left = max(0.0, load) - to_load
 
@@ -157,12 +174,25 @@ def step(b_in: float, load: float, pv: float, action: dict[str, Any],
 
 
 def _soc_levels(params: dict[str, Any]) -> tuple[list[float], float]:
-    """The state of charge levels the program works on, in kWh."""
+    """The state of charge levels the program works on, in kWh.
+
+    The levels run from empty to the ceiling, **not** from the reserve to
+    the ceiling.  The battery serves the house whatever the reserve says, so
+    a plan that spends the energy on the house leaves the battery below the
+    reserve - and if the program had no states down there it would clamp
+    them away, quietly inventing energy that is not there.  With the levels
+    clamped, the program believed it had more energy than it did and sold
+    some of it.
+
+    The reserve is still a floor on **discharging**: the program never asks
+    for energy to be pushed into the grid from below the reserve.  That is
+    enforced in :func:`step`.
+    """
     capacity = params["capacity"]
-    low = capacity * params["reserve_soc"] / 100.0
+    low = 0.0
     high = capacity * params["max_soc"] / 100.0
     if high <= low:
-        return [low], 1.0
+        return [0.0], 1.0
     count = max(1, int(round((high - low) / SOC_STEP)))
     stride = (high - low) / count
     return [low + index * stride for index in range(count + 1)], stride
