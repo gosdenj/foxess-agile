@@ -216,6 +216,25 @@ class GateTest(unittest.TestCase):
         self.assertEqual(dump["dump_kwh"], 0.0)
         self.assertEqual(dump["surplus_kwh"], 5.0)
 
+    def test_the_gate_holds_the_dump_back_below_the_bar(self):
+        """A forecast that is trusted, but not trusted enough, is held back.
+
+        The bar is the minimum confidence multiplied by the dump factor, so
+        a run of losing dumps raises it.  A score of 0.4 clears the 0.35
+        bar with a neutral factor and does not clear the 0.525 bar after
+        dumps have lost money.
+        """
+        result = selling_plan()
+        trusted = {"score": 0.4, "samples": 10, "dump_factor": 1.0}
+        allowed = planner.evaluate_dump(result, trusted, 5.0)
+        self.assertEqual(allowed["decision"], "dump")
+
+        harder = {"score": 0.4, "samples": 10, "dump_factor": 1.5}
+        held = planner.evaluate_dump(result, harder, 5.0)
+        self.assertEqual(held["decision"], "held back")
+        self.assertTrue(held["veto"])
+        self.assertIn("trusted", held["reason"])
+
     def test_the_gate_dumps_when_the_forecast_is_trusted(self):
         """A trusted forecast and enough sun: the dump goes ahead."""
         result = selling_plan()

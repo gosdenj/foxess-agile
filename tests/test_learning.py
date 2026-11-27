@@ -51,7 +51,8 @@ class FreshModelTest(unittest.TestCase):
         confidence = learning.confidence(state)
         self.assertEqual(confidence["score"], 0.0)
         self.assertEqual(confidence["samples"], 0)
-        self.assertEqual(confidence["dump_factor"], 0.5)
+        # No dumps at all is not evidence either way, so the bar is neutral.
+        self.assertEqual(confidence["dump_factor"], 1.0)
 
 
 class LoadProfileTest(unittest.TestCase):
@@ -178,25 +179,38 @@ class ForecastAccuracyTest(unittest.TestCase):
 class DumpOutcomeTest(unittest.TestCase):
     """Did the last dump pay?"""
 
-    def test_a_dump_that_lost_money_moves_the_dump_score_below_zero(self):
+    def test_a_dump_that_lost_money_makes_the_next_one_harder(self):
         """A dump that lost money is remembered, and makes the next one harder.
 
         Paying -100p for 10 kWh is -10p a kWh.  The score starts at zero and
-        goes below it, and the dump factor - how readily the next dump is
-        justified - drops with it.
+        goes below it, and the dump factor - how much confidence the next
+        dump has to beat - rises with it.
         """
         state = learning.new_state()
         learning.update_dump(state, -100.0, 10.0)
         self.assertLess(state["dump_score"], 0.0)
         self.assertEqual(state["dump_score"], -10.0)
         confidence = learning.confidence(state)
-        self.assertLess(confidence["dump_factor"], 0.5)
+        self.assertGreater(confidence["dump_factor"], 1.0)
 
-        # A later dump that paid brings the score back towards zero, but does
-        # not clear it in one step.
+        # A later dump that paid brings the score back towards zero, and the
+        # bar with it, but does not clear it in one step.
         learning.update_dump(state, 5.0, 10.0)
         self.assertLess(state["dump_score"], 0.0)
         self.assertGreater(state["dump_score"], -10.0)
+        self.assertLess(learning.confidence(state)["dump_factor"],
+                        confidence["dump_factor"])
+
+    def test_a_dump_that_paid_makes_the_next_one_easier(self):
+        """A dump that paid lowers the bar, down to a floor."""
+        state = learning.new_state()
+        learning.update_dump(state, 100.0, 10.0)
+        self.assertGreater(state["dump_score"], 0.0)
+        self.assertLess(learning.confidence(state)["dump_factor"], 1.0)
+
+        # A run of paying dumps cannot remove the check altogether.
+        learning.update_dump(state, 1000.0, 10.0)
+        self.assertGreaterEqual(learning.confidence(state)["dump_factor"], 0.5)
 
 
 class ClockSlotTest(unittest.TestCase):

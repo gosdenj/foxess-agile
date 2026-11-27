@@ -224,7 +224,14 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                              now, PLAN_HORIZON, self.tz)
         priced_slots = priced(slots)
         if not priced_slots:
+            # Either the prices have not been published yet, or the tariff
+            # the account is on does not publish them. Either way there is
+            # nothing to plan, and saying "ok" would hide it.
             data["plan"] = None
+            data["state"] = "no prices"
+            data["last_error"] = (
+                "no prices are published for this tariff, so there is "
+                "nothing to plan")
             return
 
         load = learning.load_forecast(self.model, priced_slots, self.tz)

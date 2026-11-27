@@ -77,6 +77,8 @@ PV_BIAS_ALPHA = 0.15
 DUMP_ALPHA = 0.2
 
 #: The forecast has to be this good before the planner will act on it.
+#: The bar is this multiplied by the dump factor, so a run of losing dumps
+#: raises it and a run of paying ones lowers it.
 MIN_DUMP_CONFIDENCE = 0.35
 #: A forecast this far out is not trusted at all.
 CONFIDENCE_ERROR_LIMIT = 0.4

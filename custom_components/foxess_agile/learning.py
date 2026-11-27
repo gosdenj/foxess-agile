@@ -248,9 +248,14 @@ def confidence(state: dict[str, Any]) -> dict[str, Any]:
     if dump_samples:
         # A dump that paid makes the next one easier to justify; one that did
         # not makes it harder.
-        dump_factor = max(0.0, min(1.0, 0.5 + state["dump_score"] / 20.0))
+        #
+        # The factor is what the confidence has to beat, so a factor above 1
+        # is a higher bar and a factor below 1 is a lower one. It is neutral
+        # at 1, which is where it starts: no dumps at all is not evidence
+        # either way.
+        dump_factor = max(0.5, min(1.5, 1.0 - state["dump_score"] / 20.0))
     else:
-        dump_factor = 0.5
+        dump_factor = 1.0
 
     return {
         "score": round(score, 3),
