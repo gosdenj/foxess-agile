@@ -1,0 +1,45 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the test requirements
+        run: |
+          if [ -f requirements_test.txt ]; then pip install -r requirements_test.txt; fi
+          if [ -f tests/requirements.txt ]; then pip install -r tests/requirements.txt; fi
+      - name: Run the tests
+        run: python -m unittest discover -s tests
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run the card's smoke test
+        run: node tests/card-smoke-test.js
+
+  hacs:
+    name: HACS validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Validate against HACS
+        uses: hacs/action@main
+        with:
+          category: integration
+          # These four need a brand image, a licence file, and the
+          # repository's description and topics on GitHub - all of which are
+          # added when the repository is published. Everything else is
+          # checked: the hacs.json, the manifest and the README.
+          ignore: brands license description topics

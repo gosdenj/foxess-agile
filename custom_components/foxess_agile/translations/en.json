@@ -1,0 +1,153 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "FoxESS Agile: the inverter",
+        "description": "The FoxESS cloud API key, and the inverter it belongs to. {hint}",
+        "data": {
+          "foxess_api_key": "API key",
+          "device_sn": "Serial number",
+          "foxess_domain": "Cloud region"
+        }
+      },
+      "octopus": {
+        "title": "FoxESS Agile: the tariff",
+        "description": "The Octopus API key, and the account the tariffs are on. {hint}",
+        "data": {
+          "octopus_api_key": "API key",
+          "account_number": "Account number",
+          "region": "Region"
+        }
+      },
+      "house": {
+        "title": "FoxESS Agile: the house",
+        "description": "How the array is set up, how much the battery keeps back for a power cut, and how much autonomy the integration has. The inverter is a {model}, buying on {tariff} and selling on {export_tariff}. {hint}",
+        "data": {
+          "array_kwp": "Array size (kWp)",
+          "tilt": "Tilt (degrees)",
+          "azimuth": "Azimuth (degrees)",
+          "performance_ratio": "Performance ratio",
+          "reserve_soc": "Reserve state of charge (%)",
+          "max_soc": "Maximum state of charge (%)",
+          "inverter_kw": "Inverter rating (kW)",
+          "group_budget": "Maximum schedule windows",
+          "degradation_p": "Battery degradation (p/kWh)",
+          "timezone": "Timezone",
+          "mode": "Mode"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "The key was refused. Check the API key and the account number, and try again.",
+      "no_inverters": "No inverter was found on this account. Check the API key and the cloud region.",
+      "unknown": "Something unexpected went wrong. The log has the details."
+    },
+    "abort": {
+      "already_configured": "This account is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "FoxESS Agile: the house",
+        "description": "How the array is set up, how much the battery keeps back for a power cut, and how much autonomy the integration has. {hint}",
+        "data": {
+          "array_kwp": "Array size (kWp)",
+          "tilt": "Tilt (degrees)",
+          "azimuth": "Azimuth (degrees)",
+          "performance_ratio": "Performance ratio",
+          "reserve_soc": "Reserve state of charge (%)",
+          "max_soc": "Maximum state of charge (%)",
+          "inverter_kw": "Inverter rating (kW)",
+          "group_budget": "Maximum schedule windows",
+          "degradation_p": "Battery degradation (p/kWh)",
+          "timezone": "Timezone",
+          "mode": "Mode"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "current_import_rate": {
+        "name": "Import rate"
+      },
+      "current_export_rate": {
+        "name": "Export rate"
+      },
+      "next_action": {
+        "name": "Next action"
+      },
+      "dump_decision": {
+        "name": "Dump decision"
+      },
+      "dump_confidence": {
+        "name": "Forecast confidence"
+      },
+      "battery_soc": {
+        "name": "Battery"
+      },
+      "pv_forecast_today": {
+        "name": "Solar forecast today"
+      },
+      "pv_forecast_tomorrow": {
+        "name": "Solar forecast tomorrow"
+      },
+      "planned_import_cost": {
+        "name": "Planned import cost"
+      },
+      "planned_export_revenue": {
+        "name": "Planned export revenue"
+      },
+      "estimated_saving": {
+        "name": "Estimated saving"
+      },
+      "plan_state": {
+        "name": "Plan state"
+      },
+      "active_tariff": {
+        "name": "Tariff"
+      }
+    },
+    "switch": {
+      "auto": {
+        "name": "Automatic mode"
+      }
+    },
+    "button": {
+      "plan_now": {
+        "name": "Plan now"
+      },
+      "apply": {
+        "name": "Apply plan"
+      },
+      "restore_backup": {
+        "name": "Restore backup"
+      }
+    }
+  },
+  "services": {
+    "plan_now": {
+      "name": "Plan now",
+      "description": "Work out a new plan and show it, without writing anything to the inverter."
+    },
+    "apply_plan": {
+      "name": "Apply plan",
+      "description": "Write the plan that is on screen to the inverter, keeping a backup of the schedule that was there before."
+    },
+    "restore_backup": {
+      "name": "Restore backup",
+      "description": "Put the schedule that was on the inverter before the last write back."
+    },
+    "set_mode": {
+      "name": "Set mode",
+      "description": "Change how the integration behaves.",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "suggest works out a plan and leaves it alone, dry_run works the plan out but does not write it, and auto writes it to the inverter."
+        }
+      }
+    }
+  }
+}

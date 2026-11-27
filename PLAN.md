@@ -1,0 +1,1062 @@
+# FoxESS × Octopus — a tariff scheduler for Home Assistant
+
+A plan, not an implementation. Everything below was measured against the live
+APIs on 27 November 2026, not read off a product page. Where a fact is
+unverified it says so, and there is a test for it.
+
+**Revision 2 — 27 November 2026.** Adds Octopus Flux support, the solar-gated
+export dump, the learning model, and the public-repository build.
+
+---
+
+## 0. A correction to Revision 1
+
+Revision 1 said: *"never grid-charge in order to export"*, on the strength of
+104 Agile slots where the export rate was below the import rate in every one.
+
+**That is true of Agile and false of Flux**, and it is the single most
+important difference between the two tariffs for a battery.
+
+| | buy at | sell at | net |
+|---|---|---|---|
+| **Flux** cheap band → export peak | 16.09p | 30.16p | **+10.46p/kWh** |
+| **Agile** cheapest 3 h → best export slot | 31.16p | 36.09p | **+0.60p/kWh** |
+
+Under Flux the export peak band (16:00–19:00, 30.16p) sits well above the
+import cheap band (02:00–05:00, 16.09p), so buying cheap and selling into the
+peak is worth about ten pence a kWh — and holding midday solar until that band
+is worth **+19.10p/kWh**, because midday export only pays 11.06p.
+
+So the rule is not "never grid-charge to export". The rule is:
+
+> **Grid-charge for export only when the spread survives the round trip.** That
+> is computed per slot from the published rates, so it is right on Flux and
+> right on Agile without anyone having to know which tariff is in force.
+
+Everything else in Revision 1 stands.
+
+**A second correction, from six months of published rates.** Revision 1 also
+said Agile import was "+19.03p/kWh more expensive" than Flux. That was one
+unlucky week in November. Over **180 days of published rates (1 May – 26
+November 2026)** the two are within three quarters of a penny of each other:
+
+| | Agile import | Flux import | Agile export | Flux export |
+|---|---|---|---|---|
+| mean | 26.31p | 25.65p | 14.05p | 13.58p |
+| cheapest | **−8.79p** | 14.61p | 0.00p | 4.70p |
+| dearest | 94.76p | 37.20p | 46.52p | 30.16p |
+
+So Flux is not the cheaper tariff. It is the **smoother** one: it averages the
+market into three fixed blocks and never goes below zero. Agile tracks the
+market, and on **341 half-hours over those six months the import price was
+negative** — you were paid to take energy. Flux cannot do that, and it caps
+what it will pay for an export at 30.16p where Agile paid 46.52p.
+
+**And the shape of a day, over the same 180 days.** The eight cheapest half
+hours of **every single day** fell between 00:00 and 03:59. The dearest were
+16:00–19:00. And there is a **second cheap region at midday** — 10:00–14:00
+averages 18.5p to 20.6p import, because the sun pushes the price down at
+lunchtime. 12:00 averages 18.52p import and 10.49p export.
+
+That is worth saying plainly, because it is **your strategy, confirmed by the
+published data**:
+
+- your 02:00–05:00 charge window is the overnight trough, every day;
+- your 16:00–19:00 no-go zone is the evening peak, every day;
+- and your mid-day top-ups land in the lunchtime dip, which on Agile is
+  **cheaper than the standard band you pay on Flux** — 18.5p against 26.65p.
+
+### 0.1 What the six months say about the choice
+
+| | Flux | Agile |
+|---|---|---|
+| import, six-month mean | 25.65p | 26.31p |
+| import, worst half hour | 37.20p | 94.76p |
+| export, six-month mean | 13.58p | 14.05p |
+| export, best half hour | 30.16p | 46.52p |
+| half hours at a negative import price | 0 | **341** |
+| half hours at a zero export price | 0 | **some** |
+| 3 h cheap → 3 h dear, mean | 21.11p | 23.76p |
+| the same, on the worst of 210 days | 21.11p | 13.05p |
+
+On the plain average the two are a wash. Agile wins in three ways Flux cannot
+reach: it pays you to consume on 341 half hours, it paid up to 46.52p for an
+export, and its spread is wider more often — but it also exposes you to a
+94.76p peak, which is a cost if the battery is not full when it arrives.
+
+**This is a question for the software, not for me.** The comparison depends on
+the month, on the season, on how much you export, and on how much the battery
+can shift — and the planner can answer all four from the published rates and
+two years of your own history. §4.9 says how.
+
+---
+
+## 1. The short version
+
+Your H1-5.0-E-G2 can be driven on a half-hourly grid. The FoxESS scheduler
+takes **time windows with a work mode and per-window grid limits**, and your
+inverter declares room for up to 96 of them — though the cloud only ever hands
+back 8, and establishing which is true is the first job.
+
+Octopus publishes rates for both sides — half-hourly on Agile, banded on Flux
+— and you already have an export MPAN and a battery that holds 11.52 kWh. The
+pieces fit.
+
+Three things shape the design:
+
+1. **Flux is banded, not half-hourly.** Three fixed blocks a day, repriced
+   roughly monthly: 02:00–05:00, 05:00–16:00, 16:00–19:00, 19:00–02:00. So
+   under Flux the interesting decision is **how much** to dump in the export
+   peak, not **when** — when is fixed at 16:00–19:00.
+
+2. **The dump into the export peak is worth +19.10p/kWh**, against +10.46p/kWh
+   for buying cheap and dumping, and it is only available if there is surplus
+   to dump. So the dump has to be **gated on the solar forecast**: on a grey
+   day there is nothing to shift into the peak, and the decision to grid-charge
+   instead depends on the house's own consumption leaving headroom.
+
+3. **Prices are published; load and sunlight are not.** The rate for every
+   half hour is known in advance. How much the house will use, and how much
+   sun there will be, are not — and they differ day to day, and differ from
+   what the forecast said. That is what the learning model is for.
+
+The build is a public GitHub repository with a Home Assistant config flow:
+you paste the FoxESS API key and the Octopus API key, it checks both, and it
+never writes to the inverter until you say so.
+
+---
+
+## 2. What is there, measured
+
+### 2.1 The inverter
+
+| | |
+|---|---|
+| Model | `H1-5.0-E-G2` (H1 G2), `productType: H1-G2` |
+| Rated output | 5.0 kW |
+| Firmware | manager 1.78, master 1.59, slave 1.03 |
+| Battery | 4 × `ECS2900-2` BMU, design capacity **11.52 kWh** |
+| Plant timezone | `Europe/London` |
+| Scheduler | `function: {"scheduler": true}` |
+| Master switch | `{"enable": true, "support": true}` |
+| EMS / AI Link | **not present** — `/op/v1/ems/*` and `/op/v0/ems/*` both 404 |
+
+That last row matters: it rules out a real-time power-setpoint actuator. The
+Mode Scheduler is the only way to command this inverter, which shapes §4.
+
+### 2.2 The scheduler's controls
+
+Read live from `/op/v3/device/scheduler/get`:
+
+| Field | Range | Meaning |
+|---|---|---|
+| `workMode` | `ForceCharge`, `ForceDischarge`, `SelfUse`, `Feedin`, `Backup`, `ForceCharge(BAT)`, `ForceDischarge(BAT)` | behaviour in the window |
+| `secondWorkMode` | `Feedin`, `Backup`, `SelfUse` | secondary behaviour |
+| `fdPwr` | 0 – 10500 W | force charge/discharge power (the app's `capacity × 1050`) |
+| `fdSoc` | 10 – 100 % | stop charging/discharging here |
+| `minSocOnGrid` | 10 – 100 % | floor held while on grid — **the outage reserve** |
+| `maxSoc` | 10 – 100 % | ceiling in the window |
+| `importLimit` | 0 – 100000 W | cap on grid import |
+| `exportLimit` | 0 – 100000 W | cap on grid export |
+| `pvLimit` | 0 – 20000 W | cap on PV |
+| start/end | hour 0–23, minute 0–59 | window bounds, account-local time |
+
+`importLimit` and `exportLimit` are the load-bearing discovery: a **direct,
+per-window throttle on the grid connection**, which is exactly the primitive a
+tariff scheduler needs. `exportLimit: 0` in a window should hold the energy in
+the battery instead of selling it; `importLimit: 0` should stop it buying.
+
+The global settings surface (`/op/v0/device/setting/get`) offers only
+`PeakShaving`, `Feedin`, `Backup`, `SelfUse` — **no forced charge or
+discharge**. Forced modes exist *only* as a scheduler group.
+
+### 2.3 The group-count limit — the pivotal unknown
+
+The v3 read declares `maxGroupCount: 96`. The v1/v2 reads return **exactly 8
+groups**: 4 active plus 4 disabled placeholders. If the array were 96 long the
+cloud would return 92 placeholders, so the array is 8.
+
+Against that, the FoxESS community reports that
+`/op/v3/device/scheduler/enable` takes only the active schedules, and
+`foxess-ha` reports a hard 8-group limit on the write path.
+
+**Declared 96, observed 8.** Which one is the real ceiling is the first thing
+the build establishes (§6, test 1). The design works either way.
+
+### 2.4 Your current schedule
+
+The app has written four real groups — the Flux cheap band plus two manual
+top-ups:
+
+| Window | Mode | fdPwr | fdSoc |
+|---|---|---|---|
+| 02:00 – 05:00 | ForceCharge | 5000 W | 100 % |
+| 12:00 – 13:00 | ForceCharge | 2500 W | 70 % |
+| 13:00 – 14:00 | ForceCharge | 3000 W | 85 % |
+| 00:00 – 23:59 | SelfUse | 100 W | 20 % |
+
+The fourth is a full-day `SelfUse` group that **overlaps** the other three.
+FoxESS's own app writes overlapping groups, which contradicts the "no
+overlapping windows" rule in the third-party `foxess-control` documentation
+(`errno 42023`). That contradiction is test 2 in §6 — and it matters, because
+if overlaps are legal then one catch-all group can sit underneath N narrow
+windows and the group budget stops being the binding constraint.
+
+Note that the current 02:00–05:00 force-charge to 100 % is **exactly the Flux
+cheap band**, and it already fills the battery. Under Flux the software's
+import-side job is therefore not "find the cheap band" — that is fixed — but
+"decide how much to hold for the peak, and when to release it".
+
+### 2.5 The Octopus account
+
+From `GET /v1/accounts/A-3B178E7A/`:
+
+- Postcode `PO4 0PL` → **region H**
+- Import MPAN `2000014911734`, export MPAN `2000060835810`
+- Meter serial `21L3505523`, one dual-register meter
+- Current import tariff `E-1R-FLUX-IMPORT-23-02-14-H`
+- Current export tariff `E-1R-FLUX-EXPORT-23-02-14-H`
+
+History: Flexible Octopus → Octopus 12M Fixed → Flux import (from March 2025),
+with a matching Flux export from the same date.
+
+The tariff and rate endpoints are **public** — no API key needed. Only the
+account and consumption endpoints need the key.
+
+### 2.6 The tariffs, measured
+
+27 November 2026, region H, VAT-inclusive p/kWh:
+
+**Import**
+
+| | Flux (yours now) | Agile |
+|---|---|---|
+| daily mean | **26.65** | **45.68** |
+| cheapest | 16.09 (02:00–05:00) | 30.89 |
+| dearest | 37.20 (16:00–19:00) | 71.46 |
+| best 3 h apart | 21.11 p | 34.84 p |
+| standing charge | 47.47 p/day | 59.26 p/day |
+
+**Export**
+
+| | Flux (yours now) | Agile Outgoing |
+|---|---|---|
+| daily mean | **13.61** | **23.08** |
+| cheapest | 4.70 (02:00–05:00) | 16.25 |
+| dearest | 30.16 (16:00–19:00) | 36.09 |
+| best 3 h apart | 25.47 p | 16.85 p |
+| standing charge | none | none |
+
+**Flux is three fixed blocks a day**, repriced roughly monthly. Its 16:00–19:00
+band is *both* the import peak (37.20p) *and* the export peak (30.16p) — the
+one window where the grid is paying you 30p for energy and charging you 37p for
+energy, simultaneously. That is the window this whole project exists to play.
+
+On the export side, the alternatives are: **Outgoing Octopus** is a flat 12p
+since 1 March 2026; **Prime Outgoing Octopus** is 16p for 16:00–19:00 and 9p
+otherwise; **Agile Outgoing Octopus** is the half-hourly one.
+
+Rates are published about **48 hours ahead** (I could see 26 Nov 17:30Z through
+28 Nov 22:30Z at 17:25Z on the 27th), so tomorrow's full day is available from
+roughly 16:00 UK time — and the plan is re-run when prices are revised.
+
+### 2.7 The house and the sun
+
+| | |
+|---|---|
+| Import, 20–25 Nov | 19.4 kWh/day (16.6, 21.3, 24.0, 21.6, 17.4, 15.4) |
+| Mean load | 0.68 kW; peak slot 5.64 kW |
+| Export, same period | **0.03 kWh/day** — essentially nil, because it is November |
+| PV | 5.53 kWp, tilt 35°, azimuth 45° (south-west), PR 0.85 |
+| Location | Portsmouth, 50.799 N, 1.0913 W |
+
+November export is nil because the array cannot cover the load. Summer export
+is where the money is, and the export MPAN's history only holds ~6 days, so
+the plan's savings estimate is built from the PV forecast, not history.
+
+### 2.8 What you already have that we can reuse
+
+`~/GitHub/foxess/foxess-dashboard` already contains, standard-library only:
+
+- `foxess/api.py` — a working FoxESS Open API client: signing, `real/query`,
+  device and plant listing, report endpoints.
+- `foxess/octopus.py` — a working Octopus client: REST + GraphQL, meter-point
+  lookup, consumption, rate series.
+- `foxess/weather.py` — **Open-Meteo `global_tilted_irradiance` at your
+  array's tilt and azimuth, with 21 days of history, and a calibration step
+  that fits the array's real output against the inverter's measured PV
+  yield.** A properly calibrated plane-of-array forecast, which is what export
+  planning needs.
+- `foxess/sun.py` — the solar geometry model, already validated against Home
+  Assistant's `sun.sun`.
+
+Two things need fixing before reuse: the Agile tariff fallback codes are wrong
+for you (`…-A` instead of `…-H`, and `E-2R-` where the export code is
+`E-1R-`), and there is no half-hourly PV forecast series yet — only the daily
+figure. Both are small, and both are part of the port.
+
+---
+
+## 3. The money says
+
+### 3.1 The value ladder
+
+Every kWh in the battery has a value, and the values are not equal. At the
+Flux peak band, for one kWh:
+
+| Use | Pays | Note |
+|---|---|---|
+| Serve the house | **37.20p** | avoids the peak import |
+| Dump to the grid | **30.16p** | the export peak |
+| Hold to the overnight band | 11.06p | exported later |
+| Sell at midday | 11.06p | the standard band |
+
+**The house comes first.** Dumping is second. That ordering is the single most
+important rule in the planner, and it is why the export peak is not
+automatically the best use of the battery.
+
+### 3.2 The three plays, under Flux
+
+**Hold midday solar for the export peak: +19.10p/kWh.**
+Solar arrives around midday and would otherwise be sold at 11.06p. Held until
+16:00–19:00 it earns 30.16p. Every kWh you can shift into that band is worth
+19.10p — and it needs no grid at all.
+
+**Buy cheap, dump in the peak: +10.46p/kWh.**
+Buy at 16.09p in the 02:00–05:00 band, sell 0.88 kWh at 30.16p: 26.54p in,
+16.09p out. **Profitable** — but only if the cheap-band charge does not have
+to serve the house overnight instead, and only if the battery still has the
+headroom at 16:00 to discharge into the peak.
+
+**Avoid the import peak: +37.20p per kWh not imported.**
+The largest single number in the table, and the reason the reserve is set at
+30 % rather than 0 %.
+
+### 3.3 The same under Agile
+
+| Use | Pays |
+|---|---|
+| Serve the house at the import peak | 66.00p |
+| Dump to the grid at the best export slot | 36.09p |
+| Hold to a later band | 16.25p – 36.09p |
+
+Buy-cheap-and-dump on Agile is worth +0.60p/kWh on the single best export
+slot of the sampled day, and **negative on the day average**. So the same
+planner, reading the published rates, simply stops doing it — which is the
+point of computing the spread per slot rather than hard-coding a rule.
+
+### 3.4 Being paid to consume
+
+Over the six months, **341 half hours had a negative import price**, the
+cheapest at **−8.79p**. On those half hours Octopus pays the house to take
+energy — and a battery that fills itself is paid for doing it.
+
+This is the one thing Flux cannot do and the strongest argument for moving.
+A kWh taken at −5p and used at the evening's 45p is worth **+50p**, and it
+costs nothing to set up: the planner already buys at the lowest price of the
+day, and on a negative day that is a *payment* rather than a cost.
+
+It also changes what the cheap half hours are for. Normally the cheapest hours
+are the ones you charge in. Sometimes they are the ones you charge in *and*
+sell from, because the export price has gone to zero at the same time —
+Octopus floors Agile Outgoing just above zero when the wholesale price is
+negative. On those days **exporting is worth nothing**, and the right thing is
+to keep the energy at home and use it against a dear import. The planner
+finds this without a special case: an export price of zero makes exporting
+worthless, and the objective stops paying for it.
+
+### 3.5 Why the dump has to be gated on the forecast
+
+The +19.10p play needs **surplus**: energy in the battery at 16:00 that the
+house does not want and that will not be sold at midday. Whether there is
+surplus depends on tomorrow's sun, which is a forecast, and the forecast is
+wrong some of the time.
+
+Three ways to be wrong:
+
+- **The sun does not come.** No surplus, no dump. The battery is whatever the
+  grid charged, and grid-charging to sell is only worth +10.46p — and it
+  competes with keeping the battery for the evening.
+- **The house uses more than expected.** The energy you were going to dump is
+  needed at 19:00, and dumping it means importing at 37.20p to replace it.
+  That turns +30.16p into −37.20p.
+- **The sun comes but later than expected.** The surplus arrives at 15:55 and
+  the export peak is over.
+
+So the dump decision needs a forecast, a confidence in that forecast, and a
+margin big enough to survive being wrong. The gate is in §4.5.
+
+### 3.6 What this is worth
+
+Roughly, for the trading band of 7.48 kWh (11.52 kWh × 65 %, between a 30 %
+floor and a 95 % ceiling) and ~5 kW of inverter:
+
+- **Flux, on the import side**, holding 5 kWh from the 16.09p band to the
+  37.20p peak: 5 kWh × 88 % × 21.11p ≈ **93p/day**.
+- **Flux, on the export side**, shifting 5 kWh of midday solar from 11.06p to
+  30.16p: **95p/day**.
+- **Agile**, same two: 5 × 0.88 × 23.76p ≈ 105p/day and a correspondingly
+  higher peak to displace — and on some days 46.52p.
+
+That is roughly £2 to £3 a day, or **£700–£1,100 a year** depending on
+season and how much you export — against which Agile's +19.03p/kWh on the
+unshifted import (about £145/yr of extra cost, £43 of it standing charge) has
+to be weighed, offset by Agile export's +9.47p/kWh on every exported kWh.
+
+**The net is close, and it depends on summer export volume that the meter's
+6-day history cannot tell us.** So the software measures it: the planner runs
+against the live tariff and, in a comparison mode, against any candidate, and
+reports the difference. That is a feature, not a spreadsheet.
+
+### 3.7 Two years of history
+
+You have a Supabase database with two years of your own production and
+consumption. That changes three things, and one of them is decisive.
+
+**The load profile stops being learned.** The model in §4.6 starts from
+nothing and takes a fortnight to be worth anything. With two years of
+half-hourly consumption it starts with a profile that is already right — by
+slot of day, by season, by weekday and weekend — and the learning only has to
+track the *changes*: someone home more often, a heat pump, an electric car.
+
+**The solar forecast gets a seasonal calibration.** The dashboard's
+`calibrate()` fits one factor: how many kWh the array collects per kWh/m² of
+irradiation. That is a compromise across a seasonal swing of about eight to
+one — a December factor is not a June factor. With two years of production the
+factor can be fitted **per month**, and the forecast becomes a measurement
+rather than an assumption. That is the difference between a forecast you trust
+and one you check.
+
+**The whole thing can be backtested, and that is the decisive one.** Octopus
+serves the rates for any past period — I pulled 180 days of half-hourly Agile
+import and export prices for this analysis — and with two years of production
+and consumption the planner can be run over 2025 and 2026 and asked what it
+would have done. Its decisions can be compared against what actually happened:
+the import, the export, the state of charge, and the bill.
+
+That is the only way to know whether the strategy works before letting it near
+the inverter. It is also the only way to settle the tariff question properly,
+because the answer moves with the season: in the six months measured, Agile
+and Flux are within 0.7p of each other on both sides, but November — the
+month you are in — favours Flux at the bottom of the market and Agile at the
+top, and the net depends on how much you shift and how much you export.
+
+**How it is wired in.** Supabase's PostgREST API is plain HTTPS with a bearer
+key, so the integration can read it with the standard library — no extra
+dependency, no separate service. The history is an **optional** input: with a
+URL and a key configured, the integration seeds its model from the history and
+keeps a backtest; without one, it learns from the meter's own data as
+described in §4.6. Nothing about the plan depends on it, and nothing is
+written to the database.
+
+---
+
+## 4. The design
+
+### 4.1 Shape
+
+A **HACS custom integration** — `foxess_agile` — in a **public** repository,
+`github.com/gosdenj/foxess-agile`, installable from HACS with no container and
+no new stack.
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  Home Assistant                                          │
+│                                                          │
+│   foxess_agile (custom integration)                      │
+│     ├─ config_flow   FoxESS key + SN, Octopus key +      │
+│     │                account, array, reserve, mode        │
+│     ├─ coordinator   polls FoxESS + Octopus + Open-Meteo │
+│     ├─ learning      load profile, PV realisation, dump  │
+│     │                outcome — persisted, updated daily  │
+│     ├─ planner       rates + forecast + SoC → a plan     │
+│     ├─ writer        plan → FoxESS groups → write + verify│
+│     ├─ entities      sensors, switch, numbers, buttons    │
+│     ├─ services      plan_now / apply / pause / restore   │
+│     └─ lovelace      the card                            │
+└───────────┬──────────────────────────┬───────────────────┘
+            │                          │
+   FoxESS Open API              Octopus REST + GraphQL
+   (key + MD5 signature)       (key + Basic auth)
+            │                          │
+            └──────────┬───────────────┘
+                       │
+              Open-Meteo (free, no key)
+              plane-of-array irradiance
+```
+
+The FoxESS, Octopus and solar clients are **ported** from `foxess-dashboard`
+into `custom_components/foxess_agile/` (stdlib only, nothing to install), with
+the Agile tariff codes corrected for region H and the tariff resolved from the
+account rather than assumed. HACS copies `custom_components/` only, so the
+clients have to live inside it; the dashboard keeps its own copy.
+
+### 4.2 What the coordinator polls, and how often
+
+| Source | Call | Cadence | Why |
+|---|---|---|---|
+| FoxESS | `real/query` (SoC, pvPower, loadsPower, feedinPower, gridConsumptionPower, batChargePower, batDischargePower) | 5 min | the datalogger uploads every ~300 s, so faster is pointless |
+| FoxESS | `scheduler/get` (v3) | 30 min | read-back verification |
+| FoxESS | generation report | hourly | actual PV for the learning model |
+| Octopus | rates for the active import + export tariff | hourly, plus on price change | prices change ~16:00 |
+| Octopus | `smartMeterTelemetry` via GraphQL | 10 min | live import/export |
+| Octopus | settled consumption | daily | the load profile |
+| Open-Meteo | irradiance forecast | hourly, 7 days | the PV forecast |
+
+**API budget: ~340 calls/day against a documented 1440/day ceiling.**
+
+### 4.3 Rates: bands and slots
+
+The rate series is **whatever the active tariff produces**, and the two shapes
+are genuinely different:
+
+- **Agile**: 48 rows a day, each 30 minutes, each with its own price.
+- **Flux**: 5 rows a day — three bands, each covering many hours, plus the
+  overnight band that straddles midnight.
+
+The planner consumes a **half-hourly series** either way, so a banded series is
+expanded into the half hours it covers. One representation, two tariffs.
+
+**Flux's bands straddle midnight.** The 19:00–02:00 band ends on the next
+calendar day, so the expansion has to be done against a local-midnight day
+boundary and the day's slot list has to be built in local time — which is
+Europe/London, the same clock the inverter's schedule uses.
+
+**On a clock-change day there are 46 or 50 half hours, not 48.** The planner
+works in local wall time and never assumes 48.
+
+### 4.4 The planner
+
+**Time base.** Europe/London local, aligned to the plant's `ianaTimezone` and
+to Octopus's settlement clock. Slot boundaries line up exactly.
+
+**Inputs per slot.**
+
+- `p_i` import price, `e_i` export price (p/kWh, VAT inclusive) — **known**
+- `load_i` house load (kWh) — **predicted**, §4.6
+- `pv_i` PV generation (kWh) — **predicted**, §4.6
+- `soc` now, `E` usable capacity (default 11.52 kWh, read from the inverter's
+  `batteryDesignCapacity`), floor 30 %, ceiling 95 %
+- `P_max` 5.0 kW → 2.5 kWh per slot
+
+**Decisions per slot.** Grid import (kWh), grid export (kWh), and the resulting
+SoC.
+
+**Objective.** Minimise `Σ p_i·import_i − e_i·export_i` plus a degradation
+charge per kWh cycled, subject to the floor, the ceiling, the inverter's power
+limit, and never importing and exporting in the same slot.
+
+**Method.** Dynamic programming over a discretised SoC grid — 1 % steps, about
+65 states × 48 slots ≈ 3,100 cells. It is nothing to compute, it is
+deterministic, it has no solver dependency, and it is **exactly testable**: a
+known price curve has a known optimum and a test can assert it. A greedy
+heuristic cannot make that promise, and a greedy heuristic is where this kind
+of code usually goes wrong.
+
+The DP handles the two couplings that make greedy wrong: it will not buy
+energy it cannot use, and it will not export energy a later, better slot would
+pay more for.
+
+**The value ladder is enforced by the objective, not by a rule.** Because the
+DP is told the true import and export prices, "serve the house" beats "dump to
+the grid" automatically — 37.20p avoided import beats 30.16p earned — because
+the DP prices every kWh by where it ends up. No special case for Flux.
+
+**Grid-charging for export** falls out of the same objective: a kWh bought at
+16.09p and sold at 30.16p is worth +10.46p, so the DP buys it; the same kWh
+bought at 31.16p and sold at 36.09p is worth +0.60p, which the degradation
+charge may or may not survive, and the DP mostly does not buy it. The rule is
+not written down anywhere; it is the objective.
+
+**Output per slot:** `mode` (HOLD / CHARGE / DISCHARGE), `charge_kw`,
+`discharge_kw`, `import_limit_kw`, `export_limit_kw`.
+
+**Mapping a plan to FoxESS groups.**
+
+| Plan | FoxESS group |
+|---|---|
+| CHARGE | `workMode: ForceCharge`, `fdPwr: charge_kw×1000`, `fdSoc`: target, `maxSoc`: target, `importLimit`, `exportLimit` |
+| DISCHARGE | `workMode: ForceDischarge`, `fdPwr: discharge_kw×1000`, `fdSoc`: floor to discharge down to, `exportLimit` |
+| HOLD | `workMode: SelfUse`, `importLimit`, `exportLimit` |
+
+`minSocOnGrid` is the reserve (30 %) in every group, which is how the outage
+floor is enforced. `pvLimit` is the array's rating, so the inverter is never
+asked for more than the roof can deliver.
+
+### 4.5 The solar gate — when to dump, and when not
+
+The planner proposes a dump; the gate decides whether to believe it. This is a
+separate step because it is where the forecast error gets cashed out.
+
+**The dump candidate** is the energy in the battery that is surplus to the
+house's needs during the export window and will not be wanted later.
+
+**The margin** of dumping one kWh now:
+
+```
+margin = (e_now − e_later) × η          what the grid pays now vs later
+       − degradation                       cost of cycling it
+       − avoided_import_credit            what keeping it for the house was worth
+       − refill_cost                       what it costs to get the energy back
+```
+
+Under Flux at the peak band: `(30.16 − 11.06) × 0.88 = 16.80p`, against
+`avoided_import_credit` of `37.20p` when the house still needs it — so the
+dump only wins where the house does not.
+
+**The gate has four conditions, all of which must hold.**
+
+1. **The margin is positive.** Computed per slot from the live rates.
+2. **There is surplus.** The forecast surplus at the window, corrected by the
+   learned realisation factor, is positive and larger than the battery's
+   minimum useful level.
+3. **The forecast is trusted.** The recent spread of the realisation factor is
+   small, and the per-slot forecast bias for that time of day is not strongly
+   negative — that is, the forecast has not repeatedly over-promised at that
+   hour.
+4. **The house will not want it.** The predicted load across the export window
+   and the hours after it is covered by the battery without this energy.
+
+**If the forecast is not favourable**, condition 2 or 3 fails and the planner
+falls back to the alternative: buy cheap in the 02:00–05:00 band and hold for
+the evening, which is +37.20p per kWh of avoided import and does not depend on
+the sun at all.
+
+That is the whole of "only when the solar forecast is favourable": the dump is
+the bonus play, the evening is the dependable one, and the gate decides which
+one is on.
+
+### 4.6 The learning model
+
+**Prices are published. Load and sunlight are not.** The learning model exists
+to supply the second kind, and to correct the first kind's assumptions about
+the second.
+
+Four learned quantities, all exponentially weighted, all persisted in the
+integration's storage so they survive restarts:
+
+**A. The load profile** `load_hat[slot]` — an EWMA of the observed half-hourly
+consumption at that slot-of-day, learned from the meter's settled readings
+(which arrive about two days late).
+
+```
+load_hat[s] ← load_hat[s] + α_L × (observed[s] − load_hat[s])
+```
+
+α_L = 0.15. **Robustness:** an observation more than three times the profile
+is treated as an outlier — someone ran the oven — and folded in with a much
+smaller α, so one shower does not become the new normal for that slot.
+
+**B. The daily scale** `scale` — how much the household's total usage has moved
+since the profile was learned, as a ratio. Computed each day from the settled
+readings:
+
+```
+scale ← scale + α_S × (day_total / profile_total − scale)
+```
+
+α_S = 0.2. This is what catches *someone is home more often*, a heat pump
+coming on, an EV arriving. Without it the profile is a set of averages and a
+change of habit is invisible for weeks.
+
+**C. PV realisation and per-slot bias** — how much of the forecast actually
+materialises, and where it is systematically wrong.
+
+```
+realisation ← realisation + α_R × (actual_pv / forecast_pv − realisation)
+pv_bias[s]  ← pv_bias[s] + α_B × (actual_pv[s] − forecast_pv[s])
+```
+
+α_R = 0.25, α_B = 0.15. The daily factor catches "the forecast is 20 % high
+this week"; the per-slot bias catches "15:00 is reliably cloudier than the
+forecast says". Together they are the confidence in §4.5 condition 3.
+
+**D. The dump outcome** `dump_score` — whether past dumps actually paid.
+
+After each export window closes, the realised outcome is compared with what
+the plan predicted:
+
+```
+paid = (realised_export_rate − counterfactual_rate) × dumped_kWh − degradation
+dump_score ← dump_score + α_D × (normalised(paid) − dump_score)
+```
+
+α_D = 0.2. A positive score makes the gate more willing; a negative one makes
+it more cautious. This is the mechanism that stops the planner from repeating a
+mistake: if the sun has not come and the dumps have been landing badly, it
+stops dumping.
+
+**Cold start.** With no data, the model falls back to a flat typical profile
+scaled by the last known daily total, and the uncalibrated PV forecast. It
+says so — the card shows "learning from N days of data", and diagnostics
+reports the sample counts.
+
+**Everything is deterministic and inspectable.** These are four coefficients
+and four arrays with explicit update rules, so a test can assert what happens
+after a week of over-forecast days. No model server, no training, no
+dependencies. That matters more here than sophistication: it can be wrong
+visibly.
+
+### 4.7 The writer, and the group budget
+
+1. **Read** the current schedule from `/op/v3/device/scheduler/get` (v3 returns
+   the declared ranges and the limits; v1 returns flat fields; v0 returns
+   `null` for app-set schedules — all three handled).
+2. **Sanitise** it: drop `workMode: Invalid` placeholders, strip fields the
+   write rejects, clamp `fdSoc ≥ 10`, clamp `minSocOnGrid ≤ fdSoc`, and keep
+   any `Backup` group unless the user explicitly asked for it to go — their
+   outage protection is not ours to overwrite.
+3. **Merge** the plan into the group budget.
+4. **Validate** every invariant the API enforces.
+5. **Write** with `/op/v3/device/scheduler/enable`, which is the endpoint that
+   takes `extraParam` where `importLimit` and `exportLimit` live.
+6. **Read back and compare.** The write is not trusted until the read-back
+   matches. A write that returns `errno: 0` and does not take effect is a
+   failure, and the plan says so.
+
+**The group budget** is a setting, discovered by test 1.
+
+- **≥ 48 groups accepted**: one group per slot, written once a day when the
+  prices publish, and re-written only if the plan changes materially.
+- **8 groups accepted**: the 48-slot plan is *merged* into 8 windows —
+  adjacent slots with the same mode and the same limits merge into one, where
+  they differ the window is split at the boundary, and if there are still too
+  many the plan is coarsened by keeping the windows with the largest economic
+  effect and filling the rest with a safe HOLD.
+
+**Flux is the easy case and is worth saying so**: a Flux day has four bands, so
+the plan needs about four groups and the budget never binds. The group-limit
+problem is an Agile problem.
+
+**A note on the dump under a budget.** Dumping needs a `ForceDischarge` group
+in the export window. Under Flux that window is one band, so it is one group
+of the four. Under Agile the export peak moves daily and the window has to be
+recomputed each day — which is what the budget has to leave room for.
+
+### 4.8 Safety
+
+This writes to a live battery that is also someone's outage protection.
+
+**Modes, in order.**
+
+| Mode | Behaviour |
+|---|---|
+| `suggest` | plans are computed and shown; **nothing is written** |
+| `dry_run` | every plan that would be written is computed, logged and compared against what is actually on the inverter — but nothing is written. **Starts here** |
+| `auto` | the plan is written, after the dry run has run its seven days |
+
+`dry_run` promotes itself to `auto` after the configured number of days, **but
+only if** the dry run was clean — no failed writes, no unmatched read-backs,
+no plan that wanted to go below the reserve, and a dump score that did not
+collapse. If the dry run was messy it stays in `dry_run` and says why. It
+never promotes itself silently.
+
+**Other guards.**
+
+- **Backup.** Before every write, the current schedule is saved — to a
+  `Restore backup` button, and to a dated file in the integration's storage.
+- **Kill switch.** A `pause` switch stops all writes immediately, from the
+  card or by automation. In `pause` the integration does not write and does
+  not promote itself out of `dry_run`.
+- **Fail-safe on error.** If the planner raises, the write fails, or the
+  read-back does not match, the integration writes nothing and leaves the
+  inverter alone. It does not clear the schedule and it does not write a
+  half-formed plan.
+- **The reserve is never negotiable.** `minSocOnGrid` is the reserve in every
+  group. The planner cannot plan below it and the writer clamps it. An outage
+  leaves the house 30 % of 11.52 kWh — about 3.5 kWh, some five hours at your
+  average load. **The cost, stated plainly:** your inverter's own floor is
+  10 %, about 1.15 kWh, and raising it to 30 % withholds about 2.3 kWh a day
+  from the peak shaving — at the measured margins, **49p to 60p a day, or
+  about £180 over a winter**. What it buys is 3.5 kWh of cover in an outage
+  instead of 1.15 kWh: five hours at your average load rather than one and a
+  half. The reserve is a setting, so it can be changed and measured — but
+  it is not changed without saying so.
+
+- **The inverter's own `Backup` group is preserved.**
+- **Manual changes are noticed.** If someone edits the schedule in the FoxESS
+  app, the read-back differs from what we wrote; the integration backs off and
+  says so rather than fighting the app for control.
+
+### 4.9 The card
+
+```
+┌──────────────────────────────────────────────────────┐
+│  FoxESS · Flux          [suggest|dry-run|auto]  ⏻    │
+│  Now  14:32   import 26.65p   export 11.06p         │
+│  Battery 63% ▓▓▓▓▓▓░░░░░░░   3.5 kWh in reserve     │
+├──────────────────────────────────────────────────────┤
+│  Bands today                      ▓ today  ▒ tomorrow│
+│   02 ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│   05 ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│   16 ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ │ ← export peak
+│   19 ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│      ░ hold   ▓ charge   █ discharge   bar = price  │
+├──────────────────────────────────────────────────────┤
+│  Dump?  Yes — 4.2 kWh into the 16:00 peak (30.16p)  │
+│        forecast: 12.1 kWh surplus, 88% confidence   │
+│  Plan  ·  Today £−1.84 (vs no battery)  ·  Tomorrow  │
+│  [Plan now]  [Apply]  [Pause]  [Restore backup]      │
+└──────────────────────────────────────────────────────┘
+```
+
+- Under Flux the band structure is drawn as bands; under Agile as 48 slots.
+- The card shows the **dump decision and its reasoning** — how much, at what
+  rate, and how confident the forecast is — because that is the decision
+  worth a human's eye.
+- Today's and tomorrow's estimated saving against a no-battery baseline.
+- **Apply is enabled only in `dry_run` or `auto`**, and is the only way to
+  write outside `auto`.
+
+### 4.10 Entities and services
+
+| Entity | Type | Notes |
+|---|---|---|
+| `sensor.foxess_agile_current_import_rate` | sensor | p/kWh |
+| `sensor.foxess_agile_current_export_rate` | sensor | p/kWh |
+| `sensor.foxess_agile_next_action` | sensor | text, with a timestamp |
+| `sensor.foxess_agile_dump_decision` | sensor | dump / no dump, with the reason |
+| `sensor.foxess_agile_dump_confidence` | sensor | 0–1 |
+| `sensor.foxess_agile_planned_import_cost` | sensor | £ today |
+| `sensor.foxess_agile_planned_export_revenue` | sensor | £ today |
+| `sensor.foxess_agile_estimated_saving` | sensor | £ vs a no-battery baseline |
+| `sensor.foxess_agile_battery_soc` | sensor | % |
+| `sensor.foxess_agile_reserve_soc` | sensor | % |
+| `sensor.foxess_agile_pv_forecast_today` | sensor | kWh |
+| `sensor.foxess_agile_pv_realisation` | sensor | actual ÷ forecast |
+| `sensor.foxess_agile_plan_state` | sensor | `suggest` / `dry-run` / `auto` / `paused` / `error` |
+| `sensor.foxess_agile_active_tariff` | sensor | the tariff codes read from the account |
+| `sensor.foxess_agile_tariff_comparison` | sensor | £/year difference, current vs candidate |
+| `switch.foxess_agile_auto` | switch | the kill switch / mode toggle |
+| `button.foxess_agile_plan_now` | button | compute a plan |
+| `button.foxess_agile_apply` | button | write it |
+| `button.foxess_agile_restore_backup` | button | put the old schedule back |
+
+Services: `plan_now`, `apply_plan`, `pause`, `resume`, `restore_backup`,
+`set_mode`.
+
+### 4.11 The public repository, HACS and the setup interfaces
+
+Because the repository is public and HACS-installable, everything a user
+needs has to be reachable through Home Assistant rather than through a config
+file.
+
+**`manifest.json`** — `domain: foxess_agile`, `config_flow: true`,
+`requirements: []` (standard library only — nothing to pip-install at
+start-up), `iot_class: cloud_polling`, `issue_tracker` pointing at the repo.
+
+**`config_flow.py`** — the setup, in three steps:
+
+1. **FoxESS.** The API key, the device serial number and the region domain.
+   The flow calls `plant/list` and `device/list` with the key and, if the
+   serial is blank, offers the inverters it finds as a dropdown. It reports
+   the model, the battery capacity and the timezone it read.
+2. **Octopus.** The API key and the account number. The flow calls the
+   account, reads the **active tariff codes on both sides** and the meter
+   points, and shows what it found — including whether the tariff is banded
+   or half-hourly, because that changes what the planner can do.
+3. **House and behaviour.** The array size (defaulting to what the dashboard
+   knows: 5.53 kWp, tilt 35°, azimuth 45°), the reserve (default 30 %), the
+   inverter's rated power (default from the device detail), and the mode
+   (default `dry_run`).
+
+Credentials go into the config entry, which Home Assistant stores encrypted;
+nothing is written to the repository and nothing is printed to the log.
+
+**`diagnostics.py`** — a download button that dumps the last plan, the current
+scheduler state, the rate series, the learning model's coefficients and
+sample counts, and the last few errors — with the API keys, account number
+and MPANs redacted.
+
+**`translations/en.json` and `strings.json`** — the flow, the entities and the
+services, so a non-English install is not left with English labels.
+
+**`services.yaml`** — the service definitions with their fields and selectors.
+
+**The Lovelace card** — a JavaScript file in the repository, installed by
+copying it into `www/`, referenced from the README with the YAML snippet that
+adds it to a dashboard. The card reads the integration's entities and the
+plan, and needs no extra plumbing.
+
+**CI** — a GitHub Actions workflow that runs the tests on every push and runs
+the HACS validation action, so the repository cannot drift out of HACS shape
+without the build going red.
+
+**`hacs.json`** — the HACS metadata, pointing at the Lovelace card and
+naming the integration.
+
+---
+
+## 5. Build order
+
+1. **The probe.** A script that reads the device's capabilities, the account's
+   tariffs and the meter's data, and prints what it found. The evidence above
+   came from exactly this kind of script, and it is what the diagnostics page
+   shows.
+2. **The five tests** in §6. These decide the design, so they come before the
+   design is finished.
+3. **The clients** — FoxESS, Octopus, solar — ported and corrected.
+4. **The planner** as a pure function: `(rates, forecast, state) → plan`. No
+   I/O. Tested against known price curves with known answers.
+5. **The learning model** as a pure function too: `(observations, state) →
+   state`. Tested by feeding it a week of data and asserting what it learns.
+6. **The writer**: validate, write, read back, restore.
+7. **The card**, showing the plan and the dump decision. Still nothing written.
+8. **`dry_run`**, live for seven days.
+9. **`auto`**, when the dry run has been clean.
+10. **The tariff comparison**, once there is a season of data behind it.
+
+---
+
+## 6. The five tests
+
+Each answers something the plan depends on and cannot assume. They run
+against the live inverter, in order, with a restore between them, and each is
+**semantically neutral** — every test writes a schedule that *behaves the same
+as what is already there*, so a test that goes wrong leaves the inverter doing
+exactly what it was doing before.
+
+**Test 1 — how many groups does it take?**
+Split one existing window into two halves and write it: `12:00–13:00` becomes
+`12:00–12:30` and `12:30–13:00`. Same behaviour, one more group. Keep going:
+6, 8, 12, 16, 24, 48. Find where the write is refused and stop. Restore the
+original four afterwards. *Decides:* `group_budget`.
+
+**Test 2 — are overlapping groups allowed?**
+The app's own schedule has a full-day `SelfUse` group overlapping three
+`ForceCharge` groups, and the third-party documentation says overlaps are
+rejected with `errno 42023`. Write the current schedule back unchanged, then
+write it with one window split in two, so the catch-all overlaps two groups
+instead of one. *Decides:* whether the budget can be spent on a catch-all plus
+specific windows.
+
+**Test 3 — is the window end inclusive or exclusive?**
+The app writes `endMinute: 0` for some windows and `endMinute: 59` for others,
+so the convention is ambiguous. Write `14:00–14:30` and `14:30–15:00` and
+watch which half hour the inverter actually acts in. *Decides:* the minute
+convention for every group we write. Getting this wrong means the battery
+charges half an hour late — expensive and invisible.
+
+**Test 4 — does `exportLimit: 0` mean "do not export"?**
+Set `exportLimit: 0` on a window with spare solar and watch the export meter.
+The alternative reading — that 0 means "no limit" — would be a disastrous and
+completely silent failure, so it is worth testing explicitly rather than
+inferring from the declared range.
+
+**Test 5 — do `importLimit` and `exportLimit` apply in `SelfUse`?**
+The limits are the whole export-control mechanism, and `SelfUse` is the mode
+that does the holding. Set a limit in a `SelfUse` window and confirm the
+inverter honours it.
+
+Each test records its result in `NOTES.md`, and each one has a restore step.
+
+---
+
+## 7. Open questions
+
+**The tariff is the big one, and it is partly answered.** You are on Flux
+today and want Agile. On the measured numbers, Agile's import is dearer at
+every hour of the day and Agile's export is better at every hour, and Flux is
+sold as a matched pair so Octopus will not let you keep Flux import and add
+Agile Outgoing export. The software is tariff-agnostic either way, and it will
+measure the difference rather than assert it.
+
+**Worth asking Octopus**, which the API cannot answer:
+
+- Whether Flux import can be kept while moving to Agile Outgoing export. The
+  published compatibility table says Flux is sold as a pair and "has its own
+  export rates", so probably not — but it is one question, because Flux import
+  is currently cheaper at every hour and Agile export is currently better at
+  every hour.
+- Whether the export MPAN and meter arrangement qualify for half-hourly export
+  settlement. You have a dual-register SMETS2 meter, which is what Agile
+  Outgoing needs.
+
+**Decisions taken, for the record:**
+
+| | |
+|---|---|
+| Interface | HACS custom integration, no container |
+| Repository | `github.com/gosdenj/foxess-agile`, public |
+| Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
+| Reserve | 30 % (`minSocOnGrid` in every group, ~3.5 kWh) |
+| Tariffs | detected from the account; both sides compared by the software |
+| Dump | gated on the solar forecast, the load prediction and the learned dump score |
+| Learning | four EWMA models — load profile, daily scale, PV realisation, dump outcome |
+| PV | calibrated Open-Meteo plane-of-array forecast, ported from the dashboard |
+| Language | standard library only, like the rest of your code |
+
+---
+
+## 8. Repository layout
+
+```
+foxess-agile/
+├── custom_components/foxess_agile/
+│   ├── __init__.py        setup, coordinator, services
+│   ├── manifest.json      config_flow: true, requirements: []
+│   ├── const.py           domain, defaults, tariff tables
+│   ├── config_flow.py     the three-step setup
+│   ├── coordinator.py     polling and the plan cycle
+│   ├── entity.py          shared base
+│   ├── sensor.py switch.py button.py
+│   ├── planner.py         the DP, and the dump gate
+│   ├── learning.py        the four models
+│   ├── history.py         optional: Supabase history and the backtest
+│   ├── writer.py          groups, validation, write, read-back
+│   ├── tariffs.py         bands vs slots, and the region
+│   ├── foxess_api.py      ported
+│   ├── octopus_api.py     ported
+│   ├── solar.py           ported
+│   ├── diagnostics.py     redacted dump
+│   ├── services.yaml
+│   ├── strings.json translations/en.json
+├── lovelace/foxess-agile-card.js
+├── tests/
+├── hacs.json
+├── .github/workflows/ci.yml
+├── PLAN.md  NOTES.md  README.md
+```
+
+---
+
+## Appendix — the API calls, for reference
+
+**FoxESS Open API** — `https://www.foxesscloud.com`, headers `token`,
+`timestamp` (epoch ms), `lang`, `signature` = `md5(path + "\r\n" + token +
+"\r\n" + timestamp)`.
+
+| Call | Purpose |
+|---|---|
+| `POST /op/v0/plant/list` | plants; carries `ianaTimezone` |
+| `POST /op/v0/device/list` | the inverter |
+| `GET /op/v1/device/detail?sn=` | model, capacity, `batteryDesignCapacity`, `function` |
+| `POST /op/v1/device/real/query` | live telemetry (v1: `sns`, not `sn`) |
+| `POST /op/v3/device/scheduler/get` | schedule + `maxGroupCount` + declared ranges |
+| `POST /op/v3/device/scheduler/enable` | **write**, with `extraParam` |
+| `POST /op/v1/device/scheduler/get/flag` | the master switch |
+| `POST /op/v0/device/setting/get` | global settings |
+
+Note: `POST /op/v0/device/scheduler/get` returns `result: null` for a schedule
+set in the app. Use v1 or v3 to read.
+
+**Octopus** — `https://api.octopus.energy/v1`, Basic auth with the API key as
+the username and an empty password.
+
+| Call | Auth | Purpose |
+|---|---|---|
+| `GET /accounts/{account}/` | key | properties, meter points, **active tariff codes** |
+| `GET /products/{code}/electricity-tariffs/{tariff}/standard-unit-rates/` | **public** | the rate series — banded on Flux, half-hourly on Agile |
+| `GET /products/{code}/electricity-tariffs/{tariff}/standing-charges/` | **public** | standing charge |
+| `GET /electricity-meter-points/{mpan}/meters/{serial}/consumption/` | key | settled half-hourly readings (~6 days) |
+| `POST /v1/graphql/` | key → Kraken token | live `smartMeterTelemetry` |
+
+**Region H codes for you:**
+
+| Product | Tariff code |
+|---|---|
+| Agile Octopus (import) | `E-1R-AGILE-24-10-01-H` |
+| Agile Outgoing Octopus (export) | `E-1R-AGILE-OUTGOING-19-05-13-H` |
+| Flux Import (current) | `E-1R-FLUX-IMPORT-23-02-14-H` |
+| Flux Export (current) | `E-1R-FLUX-EXPORT-23-02-14-H` |
+| Outgoing Octopus (export, flat 12p) | `E-1R-OUTGOING-VAR-24-10-26-H` |

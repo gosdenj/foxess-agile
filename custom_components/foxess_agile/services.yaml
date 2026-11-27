@@ -1,0 +1,40 @@
+# The actions the plan needs, for automations and for scripts.
+#
+# Planning is free: it only works out what would be done. Applying writes to
+# the inverter, and keeps a backup of what was there first. Restoring puts
+# that backup back.
+
+plan_now:
+  name: Plan now
+  description: >-
+    Work out a new plan and show it, without writing anything to the inverter.
+
+apply_plan:
+  name: Apply plan
+  description: >-
+    Write the plan that is on screen to the inverter, keeping a backup of the
+    schedule that was there before.
+
+restore_backup:
+  name: Restore backup
+  description: >-
+    Put the schedule that was on the inverter before the last write back.
+
+set_mode:
+  name: Set mode
+  description: >-
+    Change how the integration behaves.
+  fields:
+    mode:
+      name: Mode
+      description: >-
+        suggest works out a plan and leaves it alone, dry_run works the plan
+        out but does not write it, and auto writes it to the inverter.
+      required: true
+      example: auto
+      selector:
+        select:
+          options:
+            - suggest
+            - dry_run
+            - auto

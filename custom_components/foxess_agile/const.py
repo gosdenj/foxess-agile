@@ -1,0 +1,93 @@
+"""Constants for the FoxESS tariff scheduler.
+
+Everything a setting can be is here, so the config flow, the planner and the
+writer all agree on the same defaults.
+"""
+
+DOMAIN = "foxess_agile"
+
+#: The platforms the integration sets up.
+PLATFORMS = ["sensor", "switch", "button"]
+
+
+# --- setup defaults --------------------------------------------------------
+
+DEFAULT_REGION = "H"
+DEFAULT_TIMEZONE = "Europe/London"
+DEFAULT_RESERVE_SOC = 30
+DEFAULT_MAX_SOC = 95
+DEFAULT_ARRAY_KWP = 5.53
+DEFAULT_TILT = 35
+DEFAULT_AZIMUTH = 45
+DEFAULT_PERFORMANCE_RATIO = 0.85
+DEFAULT_DRY_RUN_DAYS = 7
+DEFAULT_GROUP_BUDGET = 8
+DEFAULT_INVERTER_KW = 5.0
+DEFAULT_DEGRADATION_P = 1.0
+DEFAULT_FALLBACK_LOAD_KWH = 0.35
+
+# --- physics ---------------------------------------------------------------
+
+#: Charging and discharging each lose a little. The pair is what a kWh bought
+#: on the grid is worth when it comes back out.
+CHARGE_EFFICIENCY = 0.94
+DISCHARGE_EFFICIENCY = 0.94
+ROUND_TRIP = CHARGE_EFFICIENCY * DISCHARGE_EFFICIENCY
+
+# --- how the integration runs ------------------------------------------------
+
+MODE_SUGGEST = "suggest"
+MODE_DRY_RUN = "dry_run"
+MODE_AUTO = "auto"
+MODES = (MODE_SUGGEST, MODE_DRY_RUN, MODE_AUTO)
+
+# --- what a slot can do -----------------------------------------------------
+
+#: Leave the inverter alone: it follows the house.
+ACTION_HOLD = "hold"
+#: As HOLD, but nothing may be exported - the energy stays in the battery.
+ACTION_HOLD_NO_EXPORT = "hold_no_export"
+#: As HOLD, but nothing may be imported - the battery must cover the house.
+ACTION_HOLD_NO_IMPORT = "hold_no_import"
+#: Force charging from the grid.
+ACTION_CHARGE = "charge"
+#: Force discharging, into the house or into the grid.
+ACTION_DISCHARGE = "discharge"
+
+#: The power levels a charge or a discharge may be asked for, as fractions of
+#: the inverter's rating. Zero is not in here: "do not do it" is a different
+#: action from "do it at no power".
+POWER_LEVELS = (0.25, 0.5, 0.75, 1.0)
+
+# --- learning ---------------------------------------------------------------
+
+#: How fast the load profile moves towards what it sees.
+LOAD_ALPHA = 0.15
+#: An observation this many times the profile is an outlier - someone ran the
+#: oven - and is folded in far more slowly.
+LOAD_OUTLIER_FACTOR = 3.0
+LOAD_OUTLIER_ALPHA = 0.02
+#: How fast the daily total moves.
+SCALE_ALPHA = 0.2
+#: How fast the forecast's overall accuracy is re-estimated.
+REALISATION_ALPHA = 0.25
+#: How fast the per-slot forecast bias is re-estimated.
+PV_BIAS_ALPHA = 0.15
+#: How fast the dump outcome is re-estimated.
+DUMP_ALPHA = 0.2
+
+#: The forecast has to be this good before the planner will act on it.
+MIN_DUMP_CONFIDENCE = 0.35
+#: A forecast this far out is not trusted at all.
+CONFIDENCE_ERROR_LIMIT = 0.4
+
+#: Where the learned model is kept.
+STORAGE_KEY = "learning"
+STORAGE_VERSION = 1
+
+# --- cadences ----------------------------------------------------------------
+
+POLL_FOXESS = 300        # the datalogger uploads every five minutes
+POLL_METER = 600         # the live meter
+POLL_HOURLY = 3600       # rates and forecasts
+POLL_DAILY = 86400       # the settled readings that feed the learning

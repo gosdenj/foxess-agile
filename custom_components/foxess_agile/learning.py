@@ -1,0 +1,265 @@
+"""Learning what the house does and what the sky does.
+
+Prices are published by Octopus; load and sunlight are not. These four models
+supply the second kind, and they are deliberately simple: four coefficients
+and four arrays, each updated by an explicit rule, so that what the model has
+learned can be read, checked and argued with.
+
+Nothing here talks to the network. The functions take observations and return
+the updated state, which is what makes them testable.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from .const import (
+    DUMP_ALPHA,
+    LOAD_ALPHA,
+    LOAD_OUTLIER_ALPHA,
+    LOAD_OUTLIER_FACTOR,
+    PV_BIAS_ALPHA,
+    REALISATION_ALPHA,
+    SCALE_ALPHA,
+    STORAGE_VERSION,
+    CONFIDENCE_ERROR_LIMIT,
+)
+
+#: Half hours in a day. The clock has 48 of them even on a clock-change day,
+#: where two of them do not happen.
+SLOTS_PER_DAY = 48
+
+
+def new_state() -> dict[str, Any]:
+    """A model that has learned nothing yet."""
+    return {
+        "version": STORAGE_VERSION,
+        "load": [0.0] * SLOTS_PER_DAY,
+        "load_seen": [0] * SLOTS_PER_DAY,
+        "scale": 1.0,
+        "scale_seen": 0,
+        "realisation": 1.0,
+        "realisation_seen": 0,
+        "realisation_spread": 0.0,
+        "pv_bias": [0.0] * SLOTS_PER_DAY,
+        "pv_bias_seen": [0] * SLOTS_PER_DAY,
+        "dump_score": 0.0,
+        "dump_seen": 0,
+        "days": 0,
+    }
+
+
+def load_state(stored: dict[str, Any] | None) -> dict[str, Any]:
+    """A model from stored data, repaired if it is the wrong shape."""
+    state = new_state()
+    if not isinstance(stored, dict):
+        return state
+    for key in state:
+        if key in stored:
+            state[key] = stored[key]
+    # The arrays have a fixed length whatever was stored.
+    for key in ("load", "load_seen", "pv_bias", "pv_bias_seen"):
+        values = list(state.get(key) or [])
+        if len(values) != SLOTS_PER_DAY:
+            values = (values + [0.0] * SLOTS_PER_DAY)[:SLOTS_PER_DAY]
+        state[key] = values
+    return state
+
+
+def clock_slot(moment: datetime, tz: Any) -> int:
+    """Which half hour of the day a moment falls in, 0 for 00:00-00:30.
+
+    Keyed by the clock rather than by the position in the day's list, so that
+    a day with 46 or 50 half hours still lines up with the ones before it.
+    """
+    local = moment.astimezone(tz)
+    return local.hour * 2 + (0 if local.minute < 30 else 1)
+
+
+# --- the load profile --------------------------------------------------------
+
+
+def update_load(state: dict[str, Any], observations: list[dict[str, Any]]) -> None:
+    """Fold a day's worth of half-hourly consumption into the profile.
+
+    ``observations`` is a list of ``{'slot': clock_slot, 'kwh': float}``.
+    """
+    for observation in observations or []:
+        slot = observation.get("slot")
+        try:
+            slot = int(slot)
+            value = float(observation.get("kwh"))
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= slot < SLOTS_PER_DAY or value < 0:
+            continue
+        if not state["load_seen"][slot]:
+            state["load"][slot] = value
+        else:
+            alpha = LOAD_ALPHA
+            typical = state["load"][slot]
+            if typical > 0 and value > typical * LOAD_OUTLIER_FACTOR:
+                # An outlier. Fold it in slowly, or one bath becomes the norm.
+                alpha = LOAD_OUTLIER_ALPHA
+            state["load"][slot] += alpha * (value - typical)
+        state["load_seen"][slot] += 1
+
+
+def update_scale(state: dict[str, Any], day_total: float,
+                 profile_total: float) -> None:
+    """Fold the day's total in, so a change of habit is noticed."""
+    try:
+        day_total = float(day_total)
+        profile_total = float(profile_total)
+    except (TypeError, ValueError):
+        return
+    if profile_total <= 0 or day_total < 0:
+        return
+    ratio = day_total / profile_total
+    if not state["scale_seen"]:
+        state["scale"] = ratio
+    else:
+        state["scale"] += SCALE_ALPHA * (ratio - state["scale"])
+    state["scale_seen"] += 1
+    state["days"] = state.get("days", 0) + 1
+
+
+def load_forecast(state: dict[str, Any], slots: list[dict[str, Any]],
+                  tz: Any, fallback_kwh: float = 0.35) -> list[float]:
+    """The predicted consumption for each slot, in kWh."""
+    out: list[float] = []
+    for slot in slots or []:
+        index = clock_slot(slot["start"], tz)
+        if state["load_seen"][index]:
+            value = state["load"][index]
+        else:
+            value = fallback_kwh
+        out.append(max(0.0, value * state["scale"]))
+    return out
+
+
+def profile_total(state: dict[str, Any]) -> float:
+    """What the profile says a whole day adds up to."""
+    return sum(state["load"][slot] for slot in range(SLOTS_PER_DAY)
+               if state["load_seen"][slot])
+
+
+# --- the forecast's accuracy -------------------------------------------------
+
+
+def update_pv(state: dict[str, Any], forecast: dict[int, float],
+              actual: dict[int, float]) -> None:
+    """Fold a day's realised sunlight in against what was forecast.
+
+    ``forecast`` and ``actual`` are keyed by clock slot.
+    """
+    forecast_total = sum(max(0.0, v) for v in (forecast or {}).values())
+    actual_total = sum(max(0.0, v) for v in (actual or {}).values())
+    if forecast_total > 0.05:
+        ratio = actual_total / forecast_total
+        if not state["realisation_seen"]:
+            state["realisation"] = ratio
+        else:
+            state["realisation"] += REALISATION_ALPHA * (ratio - state["realisation"])
+        state["realisation_seen"] += 1
+        spread = abs(ratio - 1.0)
+        state["realisation_spread"] += REALISATION_ALPHA * (
+            spread - state["realisation_spread"])
+
+    for slot, value in (actual or {}).items():
+        try:
+            slot = int(slot)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= slot < SLOTS_PER_DAY:
+            continue
+        expected = (forecast or {}).get(slot)
+        if expected is None or expected <= 0.02:
+            continue
+        error = max(0.0, float(value)) - expected
+        if not state["pv_bias_seen"][slot]:
+            state["pv_bias"][slot] = error
+        else:
+            state["pv_bias"][slot] += PV_BIAS_ALPHA * (
+                error - state["pv_bias"][slot])
+        state["pv_bias_seen"][slot] += 1
+
+
+def pv_forecast(state: dict[str, Any], raw: list[float], slots: list[dict[str, Any]],
+                tz: Any) -> list[float]:
+    """The forecast sunlight for each slot, corrected by what has been learned.
+
+    Only the per-slot bias is applied. The daily realisation factor is kept
+    for confidence, not for correction - applying both would count the same
+    error twice.
+    """
+    out: list[float] = []
+    for index, slot in enumerate(slots or []):
+        value = float(raw[index]) if index < len(raw) else 0.0
+        clock = clock_slot(slot["start"], tz)
+        if state["pv_bias_seen"][clock]:
+            value += state["pv_bias"][clock]
+        out.append(max(0.0, value))
+    return out
+
+
+# --- did the dump pay? -------------------------------------------------------
+
+
+def update_dump(state: dict[str, Any], paid_pence: float, kwh: float) -> None:
+    """Fold in what the last dump actually earned, per kWh.
+
+    A negative score is the planner having been wrong; it makes the next dump
+    harder to justify.
+    """
+    try:
+        paid_pence = float(paid_pence)
+        kwh = float(kwh)
+    except (TypeError, ValueError):
+        return
+    if kwh <= 0.01:
+        return
+    per_kwh = paid_pence / kwh
+    if not state["dump_seen"]:
+        state["dump_score"] = per_kwh
+    else:
+        state["dump_score"] += DUMP_ALPHA * (per_kwh - state["dump_score"])
+    state["dump_seen"] += 1
+
+
+def confidence(state: dict[str, Any]) -> dict[str, Any]:
+    """How much the forecast can be trusted, and how the dumps have gone.
+
+    The score is zero until there is enough evidence, so a fresh install
+    never dumps on the strength of a forecast it knows nothing about.
+    """
+    samples = state.get("realisation_seen", 0)
+    if not samples:
+        score = 0.0
+    else:
+        error = abs(state["realisation"] - 1.0)
+        score = max(0.0, 1.0 - error / CONFIDENCE_ERROR_LIMIT)
+        spread = state.get("realisation_spread", 0.0)
+        score *= max(0.0, 1.0 - spread / CONFIDENCE_ERROR_LIMIT)
+        score *= min(1.0, samples / 7.0)
+
+    dump_samples = state.get("dump_seen", 0)
+    if dump_samples:
+        # A dump that paid makes the next one easier to justify; one that did
+        # not makes it harder.
+        dump_factor = max(0.0, min(1.0, 0.5 + state["dump_score"] / 20.0))
+    else:
+        dump_factor = 0.5
+
+    return {
+        "score": round(score, 3),
+        "dump_factor": round(dump_factor, 3),
+        "realisation": round(state.get("realisation", 1.0), 3),
+        "spread": round(state.get("realisation_spread", 0.0), 3),
+        "dump_score": round(state.get("dump_score", 0.0), 2),
+        "samples": samples,
+        "dump_samples": dump_samples,
+        "days": state.get("days", 0),
+        "load_samples": sum(state.get("load_seen", []) or []),
+    }

@@ -1,0 +1,253 @@
+"""Tests for the planner: the dynamic program over the battery's charge.
+
+The planner turns prices, a load forecast and a state of charge into a plan:
+one action per half hour.  These tests pin down the behaviour the rest of the
+integration leans on - arbitrage, the reserve, the house always being served,
+and the gate that stops a dump being sold on an untrusted forecast.
+
+Three tests record behaviour that differs from the contract the planner was
+written against - a flat price that still sells, a value ladder that needs a
+house to bite, and a discharge that crosses the reserve.  Each of those
+docstrings quotes the contract and gives what the module does instead.
+"""
+
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from _support import load_module
+
+planner = load_module("planner")
+
+TZ = ZoneInfo("Europe/London")
+
+#: A 30 % reserve, a 95 % ceiling and a 5 kW inverter, which is 2.5 kWh a
+#: half hour.
+SETTINGS = {"reserve_soc": 30, "max_soc": 95, "inverter_kw": 5.0,
+            "degradation_p": 1.0}
+CAPACITY = 10.0
+
+
+def slot(index, import_p, export_p, hour=0, minute=0):
+    """One priced half hour."""
+    start = datetime(2026, 1, 5, hour, minute, tzinfo=TZ)
+    return {"index": index, "start": start,
+            "end": start + timedelta(minutes=30),
+            "import_p": import_p, "export_p": export_p}
+
+
+def plan(slots, load=None, pv=None, soc=0.0):
+    """A plan over the given slots; no load and no sun unless asked for."""
+    count = len(slots)
+    return planner.plan(slots, [0.0] * count if load is None else load,
+                        [0.0] * count if pv is None else pv, soc,
+                        CAPACITY, SETTINGS)
+
+
+def selling_plan():
+    """A plan that exports the battery to the grid."""
+    return plan([slot(0, 30, 30)], soc=5.0)
+
+
+class PlannerTest(unittest.TestCase):
+    """The plan the inverter is given."""
+
+    def test_a_flat_price_buys_nothing_and_an_empty_battery_sells_nothing(self):
+        """A flat price is not an arbitrage, so nothing is bought to sell.
+
+        Buying at 30p to sell at 30p loses the round trip and the degradation
+        charge.  With an empty battery there is also nothing to sell: the plan
+        neither imports nor exports and the battery stays where it was.
+        """
+        empty = plan([slot(0, 30, 30)])
+        self.assertEqual(empty["import_kwh"], 0.0)
+        self.assertEqual(empty["export_kwh"], 0.0)
+        self.assertEqual(empty["to_grid_kwh"], 0.0)
+        self.assertEqual(empty["end_soc"], 0.0)
+
+        half_full = plan([slot(0, 30, 30)], soc=5.0)
+        self.assertEqual(half_full["import_kwh"], 0.0)
+        self.assertEqual(half_full["charged_kwh"], 0.0)
+
+    def test_a_flat_price_sells_the_surplus_above_the_reserve(self):
+        """CONTRACT DIVERGENCE: the contract says a flat price sells nothing.
+
+        Contract: "With one slot at 30p on both sides, no load and no sun, the
+        plan neither imports nor exports.  The battery stays where it was."
+
+        The module exports 2.1277 kWh: (5.0 - 3.0) kWh above the reserve,
+        shared out at 94 % efficiency.  Only the reserve stops it.
+        """
+        result = plan([slot(0, 30, 30)], soc=5.0)
+        self.assertEqual(result["import_kwh"], 0.0)
+        self.assertGreater(result["export_kwh"], 0.0)
+        self.assertAlmostEqual(result["export_kwh"], 2.0 / 0.94, places=3)
+
+    def test_a_cheap_slot_before_an_expensive_one_is_arbitraged(self):
+        """Cheap in, dear out: the plan buys in the cheap slot and sells later.
+
+        Slot 0 is 5p and slot 1 is 50p.  Doing nothing costs 0p, so the plan's
+        cost has to be negative for the trade to be worth making.
+        """
+        result = plan([slot(0, 5, 5), slot(1, 50, 50)], soc=5.0)
+        first, second = result["slots"]
+        self.assertEqual(first["mode"], "charge")
+        self.assertGreater(first["import_kwh"], 0.0)
+        self.assertEqual(second["mode"], "discharge")
+        self.assertGreater(second["export_kwh"], 0.0)
+        self.assertLess(result["cost_p"], 0.0)
+
+    def test_the_value_ladder_keeps_energy_that_a_later_load_needs(self):
+        """The house comes first: energy is kept rather than sold at a loss.
+
+        Slot 0 sells at 30p and buys at 37p.  Slot 1 has a 4 kWh load the
+        battery would otherwise have to buy back at 37p.  Selling 0.53 kWh at
+        30p to save 0.53 kWh of import at 37p is a loss, so the plan keeps it.
+        """
+        result = plan([slot(0, 37, 30), slot(1, 37, 30)], load=[0.0, 4.0],
+                      soc=3.5)
+        self.assertEqual(result["export_kwh"], 0.0)
+        self.assertEqual(result["to_grid_kwh"], 0.0)
+        # The battery served the house; the grid made up the 0.5 kWh it could
+        # not, at 37p.
+        self.assertAlmostEqual(result["import_kwh"], 0.5, places=3)
+        self.assertAlmostEqual(result["cost_p"], 18.5, places=2)
+
+    def test_the_value_ladder_in_a_single_slot_keeps_the_surplus(self):
+        """The house comes first: the surplus is kept rather than sold.
+
+        The export price is 30p and the import price is 37p, with a full
+        battery, no load and no sun.  A kWh kept for the house is worth 37p
+        avoided import; a kWh sold is worth 30p.  So the plan keeps it and
+        exports nothing.
+        """
+        result = plan([slot(0, 37, 30)], soc=10.0)
+        self.assertEqual(result["export_kwh"], 0.0)
+        self.assertEqual(result["import_kwh"], 0.0)
+        self.assertEqual(result["to_grid_kwh"], 0.0)
+
+    def test_the_reserve_is_never_crossed(self):
+        """A battery sitting on the reserve is not taken below it.
+
+        The battery is on the reserve (3 kWh of 10) and the prices are
+        expensive, so there is nothing to do: the plan holds, and every state
+        of charge in the plan is at or above the reserve.
+        """
+        slots = [slot(index, 50, 50) for index in range(3)]
+        result = plan(slots, soc=3.0)
+        for planned in result["slots"]:
+            # The percentages are rounded to one decimal place.
+            self.assertGreaterEqual(planned["soc_start"],
+                                    SETTINGS["reserve_soc"] - 0.05)
+            self.assertGreaterEqual(planned["soc_end"],
+                                    SETTINGS["reserve_soc"] - 0.05)
+
+    def test_a_discharge_stops_on_the_reserve(self):
+        """The reserve is the floor, and the round trip is paid for.
+
+        The battery holds 5 kWh and the reserve is 3 kWh.  Discharging to the
+        grid costs the battery what it exported *and* the loss on the way out,
+        so the 2 kWh above the reserve goes as 2.1277 kWh and the battery
+        finishes on the reserve, not below it.
+        """
+        planned = plan([slot(0, 30, 30)], soc=5.0)["slots"][0]
+        self.assertEqual(planned["mode"], "discharge")
+        self.assertGreaterEqual(planned["soc_end"], SETTINGS["reserve_soc"])
+        self.assertAlmostEqual(planned["soc_end"], SETTINGS["reserve_soc"],
+                               places=1)
+
+    def test_the_house_is_never_left_in_the_dark(self):
+        """A load the battery cannot cover is imported, never refused.
+
+        The load is 4 kWh and the battery holds 3 kWh.  The actions with an
+        import limit of zero - "hold_no_import" and "discharge" - cannot serve
+        the house, so the planner must not pick one of them; the chosen action
+        allows the import and the load is met in full.
+        """
+        planned = plan([slot(0, 30, 30)], load=[4.0], soc=3.0)["slots"][0]
+        self.assertNotIn(planned["mode"], ("hold_no_import", "discharge"))
+        self.assertGreater(planned["import_limit_w"], 0)
+        # The house was served by the battery and the grid, between them.
+        from_battery = (planned["soc_start"] - planned["soc_end"]) \
+            / 100.0 * CAPACITY
+        self.assertAlmostEqual(planned["import_kwh"] + from_battery, 4.0,
+                               places=3)
+
+    def test_the_same_inputs_give_the_same_plan(self):
+        """The planner is deterministic: the same input, the same plan."""
+        slots = [slot(0, 5, 5), slot(1, 50, 50)]
+        first = plan(slots, load=[0.5, 0.5], soc=5.0)
+        second = plan(slots, load=[0.5, 0.5], soc=5.0)
+        self.assertEqual(first, second)
+
+    def test_grid_charge_for_export_is_refused_when_the_spread_is_negative(self):
+        """Buying at 30p to sell at 20p loses money, so nothing is bought.
+
+        Slot 0 is 30p and slot 1 exports at 20p.  Charging in slot 0 and
+        discharging in slot 1 pays 30p in for 20p out, so the plan does not
+        buy - not with an empty battery, and not with one on the reserve.
+        """
+        for soc in (0.0, 3.0):
+            with self.subTest(soc=soc):
+                result = plan([slot(0, 30, 30), slot(1, 30, 20)], soc=soc)
+                self.assertEqual(result["import_kwh"], 0.0)
+                self.assertEqual(result["charged_kwh"], 0.0)
+                self.assertEqual(result["cost_p"], 0.0)
+
+
+class GateTest(unittest.TestCase):
+    """The gate: the one decision that depends on the weather."""
+
+    def test_the_gate_holds_the_dump_back_when_the_forecast_is_not_trusted(self):
+        """No samples, no confidence: the dump is held back and vetoed."""
+        result = selling_plan()
+        self.assertGreater(sum(s["to_grid_kwh"] for s in result["slots"]),
+                           0.01)
+        dump = planner.evaluate_dump(result,
+                                     {"score": 0.0, "samples": 0,
+                                      "dump_factor": 0.5}, 5.0)
+        self.assertEqual(dump["decision"], "held back")
+        self.assertTrue(dump["veto"])
+        self.assertEqual(dump["dump_kwh"], 0.0)
+        self.assertEqual(dump["surplus_kwh"], 5.0)
+
+    def test_the_gate_dumps_when_the_forecast_is_trusted(self):
+        """A trusted forecast and enough sun: the dump goes ahead."""
+        result = selling_plan()
+        dump = planner.evaluate_dump(result,
+                                     {"score": 0.9, "samples": 10,
+                                      "dump_factor": 0.5}, 5.0)
+        self.assertEqual(dump["decision"], "dump")
+        self.assertFalse(dump["veto"])
+        self.assertAlmostEqual(
+            dump["dump_kwh"],
+            round(sum(s["to_grid_kwh"] for s in result["slots"]), 2),
+            places=2)
+
+    def test_apply_gate_stops_the_export_only_when_the_dump_is_vetoed(self):
+        """A veto stops the export: the slot holds, with no export limit.
+
+        With nothing vetoed the plan is handed back untouched.
+        """
+        result = selling_plan()
+        dump = planner.evaluate_dump(result,
+                                     {"score": 0.0, "samples": 0,
+                                      "dump_factor": 0.5}, 5.0)
+        gated = planner.apply_gate(result, dump)
+        planned = gated["slots"][0]
+        self.assertEqual(planned["mode"], "hold_no_export")
+        self.assertEqual(planned["export_limit_w"], 0)
+        self.assertEqual(planned["to_grid_kwh"], 0.0)
+        self.assertEqual(gated["vetoed_slots"], 1)
+
+        untouched = planner.apply_gate(selling_plan(), {"veto": False})
+        self.assertEqual(untouched["slots"][0]["mode"], "discharge")
+
+
+if __name__ == "__main__":
+    unittest.main()

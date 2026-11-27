@@ -1,0 +1,438 @@
+"""The coordinator: poll, plan, and - when it is allowed to - write.
+
+This is where the pieces meet. The coordinator polls the inverter, the tariff
+and the sky; hands the prices, the forecast and the battery to the planner;
+puts the planner's plan through the gate; and, if the mode allows it, writes
+the result to the inverter and checks that it took.
+
+It is also where the learning model is kept and updated, because the settled
+readings arrive days after the half hour they describe.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+from . import learning
+from .const import (
+    DEFAULT_ARRAY_KWP,
+    DEFAULT_AZIMUTH,
+    DEFAULT_DEGRADATION_P,
+    DEFAULT_DRY_RUN_DAYS,
+    DEFAULT_GROUP_BUDGET,
+    DEFAULT_INVERTER_KW,
+    DEFAULT_MAX_SOC,
+    DEFAULT_PERFORMANCE_RATIO,
+    DEFAULT_RESERVE_SOC,
+    DEFAULT_TILT,
+    DOMAIN,
+    MODE_AUTO,
+    MODE_DRY_RUN,
+    MODE_SUGGEST,
+    POLL_FOXESS,
+    STORAGE_KEY,
+)
+from .foxess_api import FoxESS, FoxESSError
+from .octopus_api import Octopus, OctopusError
+from .planner import apply_gate, evaluate_dump, next_action, plan
+from .solar import Solar
+from .tariffs import build_slots, priced, summarise
+from .writer import WriteError, groups_from_plan, write
+
+_LOGGER = logging.getLogger(__name__)
+
+#: How many half hours ahead the plan reaches.
+PLAN_HORIZON = 48
+
+#: Where the learned model and the schedule backup are kept.
+LEARNING_STORE = f"{DOMAIN}.{STORAGE_KEY}"
+BACKUP_STORE = f"{DOMAIN}.backup"
+
+#: How much a plan has to change before it is worth another write.
+WRITE_INTERVAL = timedelta(minutes=10)
+
+
+class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Polls, plans, and writes when it is allowed to."""
+
+    def __init__(self, hass: HomeAssistant, entry: Any) -> None:
+        super().__init__(hass, _LOGGER, name=DOMAIN,
+                         update_interval=timedelta(seconds=POLL_FOXESS))
+        self.entry = entry
+        self.data = dict(entry.data)
+        self.foxess = FoxESS(
+            api_key=entry.data.get("foxess_api_key", ""),
+            device_sn=entry.data.get("device_sn", ""),
+            domain=entry.data.get("foxess_domain")
+            or "https://www.foxesscloud.com",
+        )
+        self.octopus = Octopus(
+            api_key=entry.data.get("octopus_api_key", ""),
+            account_number=entry.data.get("account_number", ""),
+            region=entry.data.get("region", "H"),
+            timezone_name=entry.data.get("timezone", "Europe/London"),
+        )
+        self.solar = Solar(
+            latitude=float(entry.data.get("latitude") or 50.799),
+            longitude=float(entry.data.get("longitude") or -1.0913),
+            tilt=int(entry.data.get("tilt", DEFAULT_TILT)),
+            azimuth=int(entry.data.get("azimuth", DEFAULT_AZIMUTH)),
+            array_kwp=float(entry.data.get("array_kwp", DEFAULT_ARRAY_KWP)),
+            performance_ratio=float(entry.data.get("performance_ratio",
+                                                   DEFAULT_PERFORMANCE_RATIO)),
+            timezone_name=entry.data.get("timezone", "Europe/London"),
+        )
+        self.learning_store = Store(hass, 1, LEARNING_STORE)
+        self.backup_store = Store(hass, 1, BACKUP_STORE)
+        self.model: dict[str, Any] = learning.new_state()
+        self.backup: list[dict] = []
+        self._last_write: datetime | None = None
+        self._last_groups: list[dict] = []
+
+    # -- helpers ------------------------------------------------------------
+
+    @property
+    def mode(self) -> str:
+        """The mode the integration is in."""
+        return self.data.get("mode", MODE_DRY_RUN)
+
+    @property
+    def tz(self) -> Any:
+        return self.octopus.tz
+
+    @property
+    def capacity(self) -> float:
+        """The usable capacity of the battery, in kWh."""
+        return float(self.data.get("battery_capacity") or 11.52)
+
+    def _settings(self) -> dict[str, Any]:
+        return {
+            "reserve_soc": int(self.data.get("reserve_soc", DEFAULT_RESERVE_SOC)),
+            "max_soc": int(self.data.get("max_soc", DEFAULT_MAX_SOC)),
+            "inverter_kw": float(self.data.get("inverter_kw", DEFAULT_INVERTER_KW)),
+            "degradation_p": float(self.data.get("degradation_p",
+                                                DEFAULT_DEGRADATION_P)),
+            "array_kwp": float(self.data.get("array_kwp", DEFAULT_ARRAY_KWP)),
+            "group_budget": int(self.data.get("group_budget",
+                                               DEFAULT_GROUP_BUDGET)),
+            "properties": self.data.get("properties") or {},
+        }
+
+    # -- the poll -------------------------------------------------------------
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        """One cycle: read everything, plan, and write if allowed."""
+        data = dict(self.data)
+        data.setdefault("state", "ok")
+        data.setdefault("last_error", "")
+        data.setdefault("plan", None)
+        data.setdefault("dump", None)
+        data.setdefault("groups", [])
+        data.setdefault("mode", self.entry.data.get("mode", MODE_DRY_RUN))
+        data.setdefault("dry_run_started", None)
+        data.setdefault("dry_run_days", DEFAULT_DRY_RUN_DAYS)
+        data.setdefault("confidence", learning.confidence(self.model))
+
+        try:
+            await self._async_load_model()
+            await self._async_poll_inverter(data)
+            await self._async_poll_tariff(data)
+            await self._async_poll_sky(data)
+            await self._async_make_plan(data)
+            await self._async_maybe_write(data)
+        except Exception as exc:  # noqa: BLE001 - a poll must not crash the app
+            _LOGGER.warning("the FoxESS Agile cycle failed: %s", exc)
+            data["state"] = "error"
+            data["last_error"] = str(exc)
+
+        self.data = data
+        return data
+
+    async def _async_load_model(self) -> None:
+        """Read the learned model back from storage."""
+        stored = await self.learning_store.async_load()
+        self.model = learning.load_state(stored)
+
+    async def _async_save_model(self) -> None:
+        """Keep the learned model."""
+        await self.learning_store.async_save(self.model)
+
+    async def _async_poll_inverter(self, data: dict[str, Any]) -> None:
+        """The inverter's own numbers."""
+        values = await self.hass.async_add_executor_job(
+            self.foxess.real_time,
+            ["SoC", "pvPower", "loadsPower", "feedinPower",
+             "gridConsumptionPower", "batChargePower", "batDischargePower"],
+        )
+        readings = values.get("values") or {}
+        data["soc"] = float(readings.get("SoC") or 0.0)
+        data["battery_kwh"] = round(self.capacity * data["soc"] / 100.0, 2)
+        data["pv_power"] = float(readings.get("pvPower") or 0.0)
+        data["load_power"] = float(readings.get("loadsPower") or 0.0)
+        data["feedin_power"] = float(readings.get("feedinPower") or 0.0)
+        data["grid_power"] = float(readings.get("gridConsumptionPower") or 0.0)
+        data["charge_power"] = float(readings.get("batChargePower") or 0.0)
+        data["discharge_power"] = float(readings.get("batDischargePower") or 0.0)
+        data["inverter_time"] = values.get("time")
+
+    async def _async_poll_tariff(self, data: dict[str, Any]) -> None:
+        """The prices, and which tariffs they belong to."""
+        now = datetime.now(self.tz)
+        codes = await self.hass.async_add_executor_job(self.octopus.tariff_codes)
+        data["tariffs"] = codes
+        window = now - timedelta(hours=6)
+        series = await self.hass.async_add_executor_job(
+            self.octopus.active_rates, window, now + timedelta(days=2))
+        data["rates"] = {
+            "import": summarise(series.get("import") or []),
+            "export": summarise(series.get("export") or []),
+        }
+        self._series = series
+
+    async def _async_poll_sky(self, data: dict[str, Any]) -> None:
+        """The forecast, and what has been learned about it."""
+        forecast = await self.hass.async_add_executor_job(self.solar.forecast_kwh)
+        data["pv_today_kwh"] = round(self._pv_for(forecast, 0), 2)
+        data["pv_tomorrow_kwh"] = round(self._pv_for(forecast, 1), 2)
+        data["pv_note"] = forecast.get("note", "")
+        data["pv_calibrated"] = forecast.get("calibrated", False)
+        self._forecast = forecast
+
+    def _pv_for(self, forecast: dict[str, Any], days_ahead: int) -> float:
+        """The forecast sunlight for the day *days_ahead* days from today."""
+        half = forecast.get("half_hourly_kwh") or {}
+        today = datetime.now(self.tz).date()
+        try:
+            target = (today + timedelta(days=days_ahead)).isoformat()
+        except (OverflowError, ValueError):
+            return 0.0
+        return sum(half.get(target) or [])
+
+    # -- the plan -------------------------------------------------------------
+
+    async def _async_make_plan(self, data: dict[str, Any]) -> None:
+        """Work out the plan and put it through the gate."""
+        series = getattr(self, "_series", {}) or {}
+        now = datetime.now(self.tz)
+        slots = build_slots(series.get("import") or [], series.get("export") or [],
+                             now, PLAN_HORIZON, self.tz)
+        priced_slots = priced(slots)
+        if not priced_slots:
+            data["plan"] = None
+            return
+
+        load = learning.load_forecast(self.model, priced_slots, self.tz)
+        raw_pv = self._pv_series(priced_slots)
+        pv = learning.pv_forecast(self.model, raw_pv, priced_slots, self.tz)
+
+        soc_kwh = float(data.get("battery_kwh") or 0.0)
+        result = await self.hass.async_add_executor_job(
+            plan, priced_slots, load, pv, soc_kwh, self.capacity, self._settings())
+
+        surplus = sum(max(0.0, pv[index] - load[index])
+                      for index in range(min(len(pv), len(load))))
+        confidence = learning.confidence(self.model)
+        dump = evaluate_dump(result, confidence, surplus)
+        result = apply_gate(result, dump)
+
+        data["plan"] = result
+        data["dump"] = dump
+        data["confidence"] = confidence
+        data["estimated_saving_p"] = round(
+            max(0.0, -(result.get("cost_p", 0.0))), 1)
+
+        upcoming = next_action(result.get("slots") or [], now)
+        data["next_action"] = describe_slot(upcoming) if upcoming else ""
+        data["next_action_at"] = (upcoming.get("start").isoformat()
+                                  if upcoming and upcoming.get("start") else "")
+        current = [slot for slot in result.get("slots") or []
+                   if slot.get("start") and slot["start"] <= now < slot.get("end", now)]
+        data["import_price"] = (current[0].get("import_p") if current else None)
+        data["export_price"] = (current[0].get("export_p") if current else None)
+
+        groups = groups_from_plan(result.get("slots") or [], self._settings())
+        data["groups"] = groups
+
+    def _pv_series(self, slots: list[dict]) -> list[float]:
+        """The forecast sunlight for each slot, in order."""
+        half = (getattr(self, "_forecast", {}) or {}).get("half_hourly_kwh") or {}
+        today = datetime.now(self.tz).date()
+        out: list[float] = []
+        for slot in slots:
+            start = slot.get("start")
+            if not start:
+                out.append(0.0)
+                continue
+            day = start.date()
+            day_list = half.get(day.isoformat()) or []
+            if not day_list:
+                out.append(0.0)
+                continue
+            # The day's list is in order, so the position in it is the slot's
+            # position in the day - which is right even on a clock-change day,
+            # where both the forecast and the prices have 46 or 50 of them.
+            same_day = [s for s in slots if s.get("start")
+                        and s["start"].date() == day]
+            try:
+                index = same_day.index(slot)
+            except ValueError:
+                index = 0
+            out.append(float(day_list[index]) if index < len(day_list) else 0.0)
+        return out
+
+    # -- writing --------------------------------------------------------------
+
+    async def _async_maybe_write(self, data: dict[str, Any]) -> None:
+        """Write the plan, if the mode allows it and it is worth it."""
+        groups = data.get("groups") or []
+        if not groups:
+            return
+        mode = data.get("mode", MODE_DRY_RUN)
+
+        if mode == MODE_SUGGEST:
+            data["state"] = "suggest"
+            return
+
+        current = await self.hass.async_add_executor_job(self.foxess.scheduler_get)
+        data["properties"] = current.get("properties") or {}
+        data["max_group_count"] = current.get("maxGroupCount", 0)
+
+        if mode == MODE_DRY_RUN:
+            data["state"] = "dry-run"
+            data["would_write"] = groups
+            self._note_dry_run(data, groups, current)
+            await self._async_promote_if_ready(data)
+            return
+
+        if mode != MODE_AUTO:
+            return
+
+        if self._last_write and datetime.now(self.tz) - self._last_write < WRITE_INTERVAL:
+            return
+        if groups == self._last_groups:
+            data["state"] = "auto"
+            return
+
+        await self._async_backup(current)
+        try:
+            report = await self.hass.async_add_executor_job(
+                write, self.foxess, groups)
+            data["state"] = "auto"
+            data["last_write"] = datetime.now(self.tz).isoformat()
+            data["last_write_ok"] = True
+            self._last_write = datetime.now(self.tz)
+            self._last_groups = groups
+            _LOGGER.info("wrote %s windows to the inverter", report.get("written"))
+        except WriteError as exc:
+            data["state"] = "error"
+            data["last_write_ok"] = False
+            data["last_error"] = str(exc)
+            _LOGGER.warning("the schedule was not written: %s", exc)
+
+    def _note_dry_run(self, data: dict[str, Any], groups: list[dict],
+                      current: dict[str, Any]) -> None:
+        """Say what a dry run would have done.
+
+        The note goes into the data of the cycle that is running, not into
+        the data of the last one: the cycle builds a fresh dictionary and
+        replaces the old one at the end, so a note written anywhere else is
+        thrown away before anybody sees it.
+        """
+        on_inverter = len(current.get("groups") or [])
+        data["would_write"] = groups
+        data["dry_run_note"] = (
+            f"would write {len(groups)} windows; the inverter has "
+            f"{on_inverter} now")
+
+    async def _async_promote_if_ready(self, data: dict[str, Any]) -> None:
+        """Move from a dry run to automatic, if the dry run has been clean."""
+        days = int(data.get("dry_run_days", DEFAULT_DRY_RUN_DAYS))
+        started = data.get("dry_run_started")
+        if not started:
+            data["dry_run_started"] = datetime.now(self.tz).isoformat()
+            await self.hass.async_config_entry_update(
+                self.entry, data={**self.entry.data, "dry_run_started": started})
+            return
+        try:
+            began = datetime.fromisoformat(started)
+        except (TypeError, ValueError):
+            began = datetime.now(self.tz)
+        if datetime.now(self.tz) - began < timedelta(days=days):
+            return
+        if data.get("last_write_ok") is False:
+            return
+        confidence = data.get("confidence") or {}
+        if confidence.get("samples", 0) < 3:
+            return
+        data["mode"] = MODE_AUTO
+        await self.hass.async_config_entry_update(
+            self.entry, data={**self.entry.data, "mode": MODE_AUTO})
+
+    async def _async_backup(self, current: dict[str, Any]) -> None:
+        """Keep the schedule that is on the inverter, before replacing it."""
+        self.backup = current.get("groups") or []
+        await self.backup_store.async_save(
+            {"groups": self.backup,
+             "at": datetime.now(self.tz).isoformat()})
+
+    # -- the actions ----------------------------------------------------------
+
+    async def async_plan_now(self) -> dict[str, Any]:
+        """Work out a plan without writing it."""
+        await self.async_refresh()
+        return self.data.get("plan") or {}
+
+    async def async_apply(self) -> dict[str, Any]:
+        """Write the plan that is on screen."""
+        await self.async_refresh()
+        groups = self.data.get("groups") or []
+        if not groups:
+            raise WriteError("there is no plan to apply")
+        await self._async_backup(await self.hass.async_add_executor_job(
+            self.foxess.scheduler_get))
+        report = await self.hass.async_add_executor_job(write, self.foxess, groups)
+        self._last_write = datetime.now(self.tz)
+        self._last_groups = groups
+        return report
+
+    async def async_restore(self) -> bool:
+        """Put the schedule back as it was."""
+        stored = await self.backup_store.async_load()
+        groups = (stored or {}).get("groups") or []
+        if not groups:
+            return False
+        await self.hass.async_add_executor_job(write, self.foxess, groups)
+        return True
+
+    async def async_set_mode(self, mode: str) -> None:
+        """Change the mode, and remember it."""
+        data = {**self.entry.data, "mode": mode}
+        if mode == MODE_DRY_RUN and not data.get("dry_run_started"):
+            data["dry_run_started"] = datetime.now(self.tz).isoformat()
+        await self.hass.async_config_entry_update(self.entry, data=data)
+        self.data = {**self.data, "mode": mode}
+
+    # -- the learning ---------------------------------------------------------
+
+    async def async_learn(self, observations: list[dict[str, Any]],
+                          pv_forecast: dict[int, float],
+                          pv_actual: dict[int, float]) -> None:
+        """Fold a day's observations into the model."""
+        learning.update_load(self.model, observations)
+        learning.update_pv(self.model, pv_forecast, pv_actual)
+        await self._async_save_model()
+
+
+def describe_slot(slot: dict[str, Any]) -> str:
+    """A slot's action in words."""
+    from .planner import describe
+    return describe(slot)
+
+
+__all__ = ["FoxESSAgileCoordinator", "PLAN_HORIZON"]

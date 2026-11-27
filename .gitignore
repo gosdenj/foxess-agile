@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Home Assistant
+config/
+.storage/
+home-assistant.log*
+.custom_staging
+
+# Local settings - credentials never belong in the repository
+*.local.json
+secrets.yaml
+
+# OS
+.DS_Store

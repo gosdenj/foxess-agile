@@ -1,0 +1,13 @@
+{
+  "domain": "foxess_agile",
+  "name": "FoxESS Agile Scheduler",
+  "codeowners": ["@gosdenj"],
+  "config_flow": true,
+  "documentation": "https://github.com/gosdenj/foxess-agile",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/gosdenj/foxess-agile/issues",
+  "loggers": ["custom_components.foxess_agile"],
+  "requirements": [],
+  "version": "0.1.0"
+}
