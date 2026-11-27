@@ -652,16 +652,18 @@ class Octopus:
     def _readings(rows: list, direction: str = "import") -> list[dict]:
         """The API's consumption rows, as ``{'start', 'to', 'kwh'}``.
 
-        A NEGATIVE reading is export rather than import.  For the import
-        direction those rows are skipped; for the export direction they are
-        the ones wanted, and they come back as positive amounts.
+        Which sign means what depends on the meter.  A meter with one
+        register reports the export as a *negative* consumption.  A meter with
+        two registers has a register of its own, and its export readings come
+        back **positive** on that register.  So for the export direction the
+        negative readings are the export when there are any, and the positive
+        readings are the export when there are none.
 
         The same period can come back twice - the API repeats a page at the
         boundary - so a period that has already been seen is only counted
         once.  Counting it twice would double the energy.
         """
-        readings = []
-        seen: set = set()
+        parsed: list[tuple[float, Any, Any]] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -670,12 +672,19 @@ class Octopus:
             end = _as_datetime(row.get("interval_end"))
             if kwh is None or start is None or end is None:
                 continue
-            if direction == "export":
-                if kwh >= 0:
-                    continue
-                kwh = -kwh
-            elif kwh < 0:
-                continue
+            parsed.append((kwh, start, end))
+
+        if direction == "export":
+            negatives = [row for row in parsed if row[0] < 0]
+            chosen = negatives if negatives else [row for row in parsed
+                                                 if row[0] > 0]
+            parsed = [(abs(kwh), start, end) for kwh, start, end in chosen]
+        else:
+            parsed = [row for row in parsed if row[0] > 0]
+
+        readings = []
+        seen: set = set()
+        for kwh, start, end in parsed:
             key = (start, end)
             if key in seen:
                 continue

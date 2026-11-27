@@ -147,6 +147,8 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._async_poll_sky(data)
             await self._async_record_forecast()
             await self._async_learn_from_readings()
+            await self._async_judge_the_dump(
+                (datetime.now(self.tz).date() - timedelta(days=1)).isoformat())
             await self._async_make_plan(data)
             await self._async_maybe_write(data)
         except Exception as exc:  # noqa: BLE001 - a poll must not crash the app
@@ -292,6 +294,8 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["confidence"] = confidence
         data["estimated_saving_p"] = round(
             max(0.0, -(result.get("cost_p", 0.0))), 1)
+
+        self._remember_dump(result, dump)
 
         upcoming = next_action(result.get("slots") or [], now)
         data["next_action"] = describe_slot(upcoming) if upcoming else ""
@@ -472,6 +476,40 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # -- the learning ---------------------------------------------------------
 
+    def _remember_dump(self, result: dict[str, Any],
+                       dump: dict[str, Any]) -> None:
+        """Remember what the dump was meant to be, to judge it tomorrow.
+
+        The dump score is about whether the dump delivered what it promised.
+        The plan says how much was going to go into the grid and at what
+        price; tomorrow the meter's export readings say how much actually
+        did.
+        """
+        if dump.get("decision") != "dump":
+            return
+        slots = []
+        planned_kwh = 0.0
+        for slot in result.get("slots") or []:
+            if slot.get("to_grid_kwh", 0.0) <= 0.01:
+                continue
+            start = slot.get("start")
+            end = slot.get("end")
+            if not start or not end:
+                continue
+            slots.append({
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "price": float(slot.get("export_p") or 0.0),
+            })
+            planned_kwh += float(slot.get("to_grid_kwh", 0.0))
+        if not slots or planned_kwh <= 0:
+            return
+        self.model["dump_pending"] = {
+            "day": datetime.now(self.tz).date().isoformat(),
+            "kwh": planned_kwh,
+            "slots": slots,
+        }
+
     async def _async_learn_from_readings(self) -> None:
         """Fold yesterday's readings into the learned model.
 
@@ -528,6 +566,63 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             learning.update_pv(self.model, forecast, by_slot)
 
         self.model["learned"] = key
+        await self._async_save_model()
+
+    async def _async_judge_the_dump(self, day: str) -> None:
+        """Judge the dump that was promised yesterday against what happened.
+
+        The plan said how much was going into the grid; the meter's export
+        readings say how much actually did.  What is missing is a loss, and
+        a dump that lost is what makes the next one harder to justify.
+
+        The house's own surplus solar also comes through the export meter,
+        so this is an upper bound on what the battery sent.  In winter that
+        is close to nil; in summer it is generous, and a generous reading
+        makes the next dump easier rather than harder, which is the safe way
+        to be wrong.
+        """
+        pending = self.model.get("dump_pending")
+        if not pending or pending.get("day") != day:
+            return
+        export_mpan = str(self.data.get("export_mpan") or "")
+        export_serial = str(self.data.get("export_meter_serial") or "")
+        slots = pending.get("slots") or []
+        if not export_mpan or not export_serial or not slots:
+            self.model["dump_pending"] = None
+            return
+
+        start = datetime.fromisoformat(slots[0]["start"])
+        end = datetime.fromisoformat(slots[-1]["end"])
+        try:
+            readings = await self.hass.async_add_executor_job(
+                self.octopus.consumption, export_mpan, export_serial,
+                start, end, "export")
+        except OctopusError as exc:
+            _LOGGER.debug("the export readings could not be read: %s", exc)
+            return
+
+        actual_kwh = 0.0
+        realised_p = 0.0
+        for reading in readings:
+            for slot in slots:
+                if not (datetime.fromisoformat(slot["start"])
+                        <= reading["start"]
+                        < datetime.fromisoformat(slot["end"])):
+                    continue
+                actual_kwh += reading["kwh"]
+                realised_p += reading["kwh"] * float(slot.get("price") or 0.0)
+                break
+
+        planned_kwh = float(pending.get("kwh") or 0.0)
+        expected_p = sum(
+            float(slot.get("price") or 0.0)
+            * planned_kwh / max(1, len(slots))
+            for slot in slots)
+        # What was promised, less what was delivered, at the price it was
+        # promised at.
+        paid = realised_p - expected_p
+        learning.update_dump(self.model, paid, planned_kwh)
+        self.model["dump_pending"] = None
         await self._async_save_model()
 
     async def _async_record_forecast(self) -> None:

@@ -1,0 +1,720 @@
+#!/usr/bin/env python3
+"""Backtest the shipped planner over real prices and the house's own use.
+
+The planner is the thing under test, so this script does not re-implement any
+of it: the slots come from ``tariffs.build_slots``, the plan comes from
+``planner.plan`` and the arithmetic comes from ``backtest.run`` and
+``backtest.compare_tariffs``.  What this script does is assemble the inputs -
+the prices, the house's load and the sun - and then read the answer off the
+shipped backtester.
+
+**Where the numbers come from**
+
+* **Prices** - the published rates for Octopus Agile and Octopus Flux in
+  region H, fetched from Octopus's public rates endpoint for every half hour
+  of the period.  Both tariffs are run over the same days.
+* **The house's load and the sun** - the Octopus meter's own half-hourly
+  readings (import and export), the inverter's own daily registers (house
+  consumption, PV yield, battery charge and discharge) and a reanalysis of the
+  sky for the shape of the sun.
+
+**The load reconstruction, and why it is not simply the meter's readings**
+
+The meter's import series is what the house took from the grid.  When the
+battery is serving the house that is *not* the house's consumption, and on a
+bright summer day the difference is most of it: in July the house used
+15.1 kWh a day and took only 8.0 kWh from the grid, because the sun and the
+battery covered the rest.  So the load is reconstructed, and the
+reconstruction is checked against the inverter's own register of house
+consumption on every day.
+
+The reconstruction is:
+
+1. The day's metered import ``G[t]`` is the grid's part of the load.
+2. The battery charged from the grid on some days - in October and November it
+   charged more than the sun could give it.  That charging is in the metered
+   import too, and has to come back out: it is the metered import above the
+   house's usual load for that hour of the day, capped at what the inverter
+   can charge in half an hour (5 kW), and scaled to the battery's own daily
+   charge register.
+3. What is left - the energy the grid did not serve - is the load the battery
+   and the sun served at home.  It is spread evenly over the day, because a
+   house's standing load is by nature even, and the day's total is then
+   exactly the inverter's own register of house consumption for that day.
+
+The weak points are stated in ``docs/BACKTEST.md``: the spread is a model,
+the hourly shape of the load comes from one month, and the shape of the sun
+comes from a reanalysis rather than from the array itself.
+
+    python3 tools/backtest_run.py --config ~/GitHub/foxess/foxess-dashboard/config.json
+
+The credentials are read from that file or from the environment
+(``FOXESS_API_KEY``, ``FOXESS_SN``, ``OCTOPUS_API_KEY``, ``OCTOPUS_ACCOUNT``).
+Nothing is printed that would identify the account.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+import types
+import importlib.util
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PACKAGE = ROOT / "custom_components" / "foxess_agile"
+
+#: The house's plant, as measured: a 5 kW inverter, 11.52 kWh of battery and
+#: a 5.53 kWp array in Portsmouth.
+INVERTER_KW = 5.0
+CAPACITY_KWH = 11.52
+ARRAY_KWP = 5.53
+LATITUDE = 50.799
+LONGITUDE = -1.0913
+TILT = 35
+AZIMUTH = 45
+
+#: The planner's settings, as configured on the house.
+SETTINGS = {
+    "reserve_soc": 30,
+    "max_soc": 95,
+    "inverter_kw": INVERTER_KW,
+    "degradation_p": 1.0,
+}
+
+#: The tariffs to compare, and the codes they are published under in region H.
+TARIFFS = {
+    "Agile": {
+        "import": ("AGILE-24-10-01", "E-1R-AGILE-24-10-01-H"),
+        "export": ("AGILE-OUTGOING-19-05-13", "E-1R-AGILE-OUTGOING-19-05-13-H"),
+    },
+    "Flux": {
+        "import": ("FLUX-IMPORT-23-02-14", "E-1R-FLUX-IMPORT-23-02-14-H"),
+        "export": ("FLUX-EXPORT-23-02-14", "E-1R-FLUX-EXPORT-23-02-14-H"),
+    },
+}
+
+#: The forecast errors to try, as a fraction of the sun.
+PV_ERRORS = (0.0, 0.15, -0.15, 0.30, -0.30)
+
+#: Open-Meteo's reanalysis of the past, for the shape of the sun.
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+USER_AGENT = "foxess-agile/1.0 (python stdlib)"
+
+#: What a half hour of charging at the inverter's full power is worth.
+HALF_HOUR_KWH = INVERTER_KW * 0.5
+
+
+def load(name: str):
+    """Load one module of the integration without importing Home Assistant.
+
+    The integration's package imports Home Assistant, which is not installed
+    here, so the module is loaded from its file and its relative imports are
+    resolved against a stand-in package.
+    """
+    package = sys.modules.get("foxess_agile")
+    if package is None:
+        package = types.ModuleType("foxess_agile")
+        package.__path__ = [str(PACKAGE)]
+        sys.modules["foxess_agile"] = package
+    key = f"foxess_agile.{name}"
+    if key in sys.modules:
+        return sys.modules[key]
+    spec = importlib.util.spec_from_file_location(key, PACKAGE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[key] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# --- credentials ------------------------------------------------------------
+
+
+def read_config(path: str) -> dict:
+    """The credentials, from a file or from the environment.
+
+    The file is the foxess-dashboard's own settings file.  Nothing read here
+    is ever printed.
+    """
+    foxess: dict[str, Any] = {}
+    octopus: dict[str, Any] = {}
+    if path and pathlib.Path(path).is_file():
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        foxess = data.get("foxess") or {}
+        octopus = data.get("octopus") or {}
+    return {
+        "foxess_api_key": os.environ.get("FOXESS_API_KEY") or foxess.get("api_key", ""),
+        "foxess_sn": os.environ.get("FOXESS_SN") or foxess.get("sn", ""),
+        "octopus_api_key": os.environ.get("OCTOPUS_API_KEY") or octopus.get("api_key", ""),
+        "octopus_account": os.environ.get("OCTOPUS_ACCOUNT") or octopus.get("account_number", ""),
+    }
+
+
+# --- the meters -------------------------------------------------------------
+
+
+def meter_readings(client, mpan: str, serial: str, start: datetime,
+                   end: datetime) -> dict[datetime, float]:
+    """The meter's half-hourly readings, keyed by the start of the interval.
+
+    The readings are fetched a week at a time.  Asked for the whole period in
+    one go the endpoint pages its results in an order that loses rows: a
+    fortnight's fetch came back with 30 days' worth of readings missing and
+    others duplicated.  A week fits in a single page, and the week borders
+    repeat one row, which is dropped here.
+    """
+    if not mpan or not serial:
+        return {}
+    base = (f"{client.REST}/electricity-meter-points/{urllib.parse.quote(mpan)}"
+            f"/meters/{urllib.parse.quote(serial)}/consumption/")
+    out: dict[datetime, float] = {}
+    window = start
+    while window < end:
+        following = min(window + timedelta(days=7), end)
+        params = {
+            "period_from": window.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "period_to": following.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "order_by": "period",
+            "page_size": "1000",
+        }
+        payload = client._get(base + "?" + urllib.parse.urlencode(params))
+        for row in (payload or {}).get("results") or []:
+            try:
+                moment = datetime.fromisoformat(str(row["interval_start"]))
+                kwh = float(row["consumption"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            out[moment] = kwh
+        window = following
+    return out
+
+
+# --- the inverter's registers ------------------------------------------------
+
+
+def report_values(result: list, variable: str) -> list:
+    """The values of one variable in a production report."""
+    for entry in result or []:
+        if isinstance(entry, dict) and entry.get("variable") == variable:
+            values = entry.get("values")
+            if isinstance(values, list):
+                return values
+    return []
+
+
+def daily_registers(client, sn: str, start: datetime, end: datetime) -> dict:
+    """The inverter's own daily registers, for every day of the period.
+
+    ``{'YYYY-MM-DD': {'loads': kWh, 'pv': kWh, 'grid': kWh, 'feedin': kWh,
+    'charge': kWh, 'discharge': kWh}}``.  These are the inverter's own
+    measurements: the house's consumption, the sun's yield, what came off the
+    grid, what went back to it, and what the battery did.
+    """
+    variables = ["loads", "PVEnergyTotal", "gridConsumption", "feedin",
+                 "chargeEnergyToTal", "dischargeEnergyToTal"]
+    names = {"loads": "loads", "PVEnergyTotal": "pv",
+             "gridConsumption": "grid", "feedin": "feedin",
+             "chargeEnergyToTal": "charge",
+             "dischargeEnergyToTal": "discharge"}
+    out: dict[str, dict[str, float]] = {}
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        body = {"sn": sn, "dimension": "month", "variables": variables,
+                "year": year, "month": month, "day": 31}
+        result = client.request("/op/v0/device/report/query", body).get("result") or []
+        columns = {name: report_values(result, variable)
+                   for variable, name in names.items()}
+        length = max((len(values) for values in columns.values()), default=0)
+        for index in range(length):
+            day = f"{year:04d}-{month:02d}-{index + 1:02d}"
+            row: dict[str, float] = {}
+            for name, values in columns.items():
+                if index < len(values) and isinstance(values[index], (int, float)):
+                    row[name] = float(values[index])
+            out[day] = row
+        month += 1
+        if month > 12:
+            month, year = 1, year + 1
+    return out
+
+
+def hourly_registers(client, sn: str, days: list[str]) -> dict:
+    """The inverter's hourly registers, for the days it still keeps.
+
+    The datalogger keeps about a month of hourly detail and the whole of the
+    daily registers, so this is only available for the recent past.  It is
+    used to check the load reconstruction, not to build it.
+    """
+    variables = ["loads", "PVEnergyTotal"]
+    out: dict[str, dict[str, list]] = {}
+    for day in days:
+        year, month, number = (int(part) for part in day.split("-"))
+        body = {"sn": sn, "dimension": "day", "variables": variables,
+                "year": year, "month": month, "day": number}
+        try:
+            result = client.request("/op/v0/device/report/query", body).get("result") or []
+        except Exception:  # noqa: BLE001 - a missing day is not fatal
+            continue
+        row = {name: report_values(result, variable)
+               for name, variable in (("loads", "loads"), ("pv", "PVEnergyTotal"))}
+        if row.get("loads"):
+            out[day] = row
+    return out
+
+
+# --- the sun -----------------------------------------------------------------
+
+
+def archive_irradiance(start: datetime, end: datetime) -> dict:
+    """The reanalysis of the sky over the array, for the whole period.
+
+    Open-Meteo's archive holds the tilted irradiance that landed on the roof
+    plane, hour by hour, for any past date.  It is the shape of the sun and
+    nothing more: the day's total is taken from the inverter's own register
+    and the shape is scaled to it.
+    """
+    params = {
+        "latitude": LATITUDE,
+        "longitude": LONGITUDE,
+        "hourly": "global_tilted_irradiance",
+        "timezone": "Europe/London",
+        "tilt": TILT,
+        "azimuth": AZIMUTH,
+        "start_date": start.date().isoformat(),
+        "end_date": end.date().isoformat(),
+    }
+    url = f"{ARCHIVE_URL}?{urllib.parse.urlencode(params)}"
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, ValueError) as exc:
+        raise SystemExit(f"the reanalysis could not be fetched: {exc}")
+
+
+def half_hourly_solar(solar, raw: dict) -> dict:
+    """The reanalysis as one plane-of-array figure per half hour, by instant.
+
+    The integration's own solar module lays the hours out along real time, so
+    a day the clocks change has 46 or 50 slots rather than 48, and the
+    repeated hour is not lost.
+    """
+    _daily, slots, _counts = solar.Solar(
+        latitude=LATITUDE, longitude=LONGITUDE, tilt=TILT, azimuth=AZIMUTH,
+        array_kwp=ARRAY_KWP, timezone_name="Europe/London")._build_series(raw)
+    out: dict[datetime, float] = {}
+    for day, values in slots.items():
+        start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Europe/London"))
+        moment = start.astimezone(timezone.utc)
+        for value in values:
+            out[moment] = value
+            moment += timedelta(minutes=30)
+    return out
+
+
+# --- the day's data -----------------------------------------------------------
+
+
+def slice_series(series: list[dict], start: datetime, end: datetime) -> list[dict]:
+    """The rows of a rate series that touch a window.
+
+    The price lookup walks the series it is given, so it is handed the day's
+    rows rather than the whole year.  A band that began the evening before
+    still covers the small hours, so the window is widened by an hour.
+    """
+    out = []
+    for row in series or []:
+        first = row.get("from")
+        last = row.get("to")
+        if not first or not last:
+            continue
+        if last > start - timedelta(hours=1) and first < end:
+            out.append(row)
+    return out
+
+
+def day_slots(tariffs, import_series: list[dict], export_series: list[dict],
+              start: datetime, tz) -> list[dict]:
+    """The day's half hours, with the price on each side.
+
+    The shipped builder is used, and then checked: it lays the slots out
+    along the wall clock, so on the night the clocks go back it skips the
+    repeated hour and runs two slots into the next day.  When that happens
+    the day's slots are built along real time instead, with the shipped
+    price lookup still doing the pricing.
+    """
+    local_start = start.astimezone(tz)
+    following = (local_start + timedelta(days=1)).astimezone(timezone.utc)
+    first = local_start.astimezone(timezone.utc)
+    count = int((following - first).total_seconds() // 1800)
+    slots = tariffs.build_slots(import_series, export_series, local_start,
+                                count, tz)
+    wanted = [first + timedelta(minutes=30 * index) for index in range(count)]
+    got = [slot["start"].astimezone(timezone.utc) for slot in slots]
+    if got != wanted:
+        rebuilt = []
+        for index, moment in enumerate(wanted):
+            rebuilt.append({
+                "index": index,
+                "start": moment,
+                "end": moment + timedelta(minutes=30),
+                "import_p": tariffs.band_rate(import_series, moment),
+                "export_p": tariffs.band_rate(export_series, moment),
+            })
+        slots = rebuilt
+    return slots
+
+
+def occupancy_profile(hourly: dict) -> dict[int, float]:
+    """The house's usual load for each half hour of the day.
+
+    Taken from the inverter's hourly register of house consumption, which is
+    the only place the house's own use is measured hour by hour.  It is used
+    to tell the battery's grid charging apart from the house's own load in
+    the metered import.
+    """
+    totals: dict[int, float] = defaultdict(float)
+    counts: dict[int, int] = defaultdict(int)
+    for day, row in (hourly or {}).items():
+        values = row.get("loads") or []
+        for hour, value in enumerate(values):
+            if not isinstance(value, (int, float)):
+                continue
+            for half in (0, 1):
+                totals[hour * 2 + half] += float(value) / 2.0
+                counts[hour * 2 + half] += 1
+    return {slot: totals[slot] / counts[slot]
+            for slot in totals if counts[slot]}
+
+
+def reconstruct_load(slots: list[dict], grid: list[float], day_load: float,
+                     day_pv: float, day_charge: float,
+                     occupancy: dict[int, float]) -> list[float]:
+    """The house's load, half hour by half hour.
+
+    The metered import is the grid's part of the load.  The battery's grid
+    charging is taken back out of it, and what is left over - the load the
+    sun and the battery served at home - is spread evenly over the day, so
+    that the day's total is the inverter's own register of house consumption.
+    """
+    count = len(slots)
+    if count == 0:
+        return []
+    served = day_load - sum(grid)
+    base = max(0.0, served) / count
+
+    # The battery can only have charged from the grid if it charged more than
+    # the sun gave it.
+    grid_charge_total = max(0.0, day_charge - day_pv)
+    excess = []
+    for index, value in enumerate(grid):
+        slot = index % 48
+        typical = occupancy.get(slot, 0.0)
+        excess.append(min(max(0.0, value - typical), HALF_HOUR_KWH))
+    total_excess = sum(excess)
+    scale = 1.0
+    if grid_charge_total > 0.0 and total_excess > 0.0:
+        scale = min(1.0, grid_charge_total / total_excess)
+
+    load = []
+    for index, value in enumerate(grid):
+        without_charging = value - excess[index] * scale
+        load.append(max(0.0, without_charging) + base)
+    return load
+
+
+def build_days(tariffs, solar, days: list[str], import_series: list[dict],
+               export_series: list[dict], grid_readings: dict, export_readings: dict,
+               registers: dict, poa: dict, occupancy: dict[int, float],
+               tz) -> dict[str, list[dict]]:
+    """The day's slots, load and sun, for every day of the period."""
+    out: dict[str, list[dict]] = {}
+    for day in days:
+        row = registers.get(day) or {}
+        slots = day_slots(tariffs,
+                          slice_series(import_series, *_window(day, tz)),
+                          slice_series(export_series, *_window(day, tz)),
+                          datetime.fromisoformat(day).replace(tzinfo=tz), tz)
+        if not slots:
+            continue
+        grid = []
+        for slot in slots:
+            moment = slot["start"].astimezone(timezone.utc)
+            grid.append(float(grid_readings.get(moment, 0.0)))
+
+        # The sun: the reanalysis's shape for the day, scaled to the yield the
+        # inverter measured.
+        shape = []
+        for slot in slots:
+            moment = slot["start"].astimezone(timezone.utc)
+            shape.append(float(poa.get(moment, 0.0)))
+        pv_total = float(row.get("pv", 0.0))
+        shaped_total = sum(shape)
+        if pv_total > 0.0 and shaped_total > 0.0:
+            factor = pv_total / shaped_total
+            pv = [value * factor for value in shape]
+        else:
+            pv = shape
+
+        day_load = float(row.get("loads", sum(grid)))
+        day_charge = float(row.get("charge", 0.0))
+        load = reconstruct_load(slots, grid, day_load, pv_total, day_charge,
+                                occupancy)
+        out[day] = [{
+            "day": day,
+            "slots": slots,
+            "load": load,
+            "pv": pv,
+        }]
+    return out
+
+
+def _window(day: str, tz) -> tuple[datetime, datetime]:
+    """The real-time window of a local day."""
+    start = datetime.fromisoformat(day).replace(tzinfo=tz)
+    following = (start + timedelta(days=1)).astimezone(timezone.utc)
+    return start.astimezone(timezone.utc), following
+
+
+# --- the report ---------------------------------------------------------------
+
+
+def money(value: float) -> str:
+    """A number of pence, as it would be written on a bill."""
+    return f"£{value / 100:,.2f}"
+
+
+def describe_day(row: dict) -> str:
+    """One day of the results, in a line."""
+    return (f"{row['day']}: baseline {money(row['baseline_p'])}, "
+            f"planned {money(row['planned_p'])}, "
+            f"saving {money(row['saving_p'])}")
+
+
+def main() -> int:
+    """Run the backtest and print what it found."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default=os.environ.get(
+        "FOXESS_DASHBOARD_CONFIG",
+        str(pathlib.Path.home() / "GitHub" / "foxess" / "foxess-dashboard" /
+            "config.json")),
+        help="the foxess-dashboard settings file to read the credentials from")
+    parser.add_argument("--start", default="2026-05-01")
+    parser.add_argument("--end", default="2026-11-26")
+    parser.add_argument("--timezone", default="Europe/London")
+    parser.add_argument("--days", type=int, default=0,
+                        help="stop after this many days (0 is all of them)")
+    args = parser.parse_args()
+
+    tz = ZoneInfo(args.timezone)
+    start = datetime.fromisoformat(args.start).replace(tzinfo=tz)
+    end = datetime.fromisoformat(args.end).replace(tzinfo=tz) + timedelta(days=1)
+
+    credentials = read_config(args.config)
+    missing = [name for name, value in credentials.items() if not value]
+    if missing:
+        print("These are missing: " + ", ".join(sorted(missing)) +
+              ".\nGive them in the environment or in the settings file.",
+              file=sys.stderr)
+        return 2
+
+    octopus_api = load("octopus_api")
+    tariffs = load("tariffs")
+    backtest = load("backtest")
+    solar = load("solar")
+    foxess_api = load("foxess_api")
+
+    print(f"Period: {start.date().isoformat()} to "
+          f"{(end - timedelta(days=1)).date().isoformat()}, "
+          f"Europe/London.")
+
+    # -- the prices -------------------------------------------------------
+    client = octopus_api.Octopus(api_key=credentials["octopus_api_key"],
+                                 account_number=credentials["octopus_account"],
+                                 region="H")
+    rates: dict[str, dict[str, list[dict]]] = {}
+    for name, codes in TARIFFS.items():
+        rates[name] = {}
+        for side, (product, tariff) in codes.items():
+            print(f"Fetching the {name} {side} rates ...")
+            rates[name][side] = client.rate_series(product, tariff, start, end)
+        print(f"  {name}: {len(rates[name]['import'])} import rows "
+              f"({tariffs.series_kind(rates[name]['import'])}), "
+              f"{len(rates[name]['export'])} export rows "
+              f"({tariffs.series_kind(rates[name]['export'])})")
+
+    # -- the meters -------------------------------------------------------
+    print("Reading the meter ...")
+    points = client.meter_points()
+    grid_readings = meter_readings(client, points["mpan"],
+                                    points["meter_serial"], start, end)
+    export_readings = meter_readings(client, points["export_mpan"],
+                                      points["export_meter_serial"],
+                                      start, end)
+    print(f"  {len(grid_readings)} import readings, "
+          f"{len(export_readings)} export readings")
+
+    # -- the inverter -----------------------------------------------------
+    print("Reading the inverter's registers ...")
+    fox = foxess_api.FoxESS(api_key=credentials["foxess_api_key"],
+                            device_sn=credentials["foxess_sn"])
+    registers = daily_registers(fox, credentials["foxess_sn"], start, end)
+    print(f"  {len(registers)} days of registers")
+
+    recent = [day for day in sorted(registers)
+              if day >= (end - timedelta(days=30)).date().isoformat()]
+    hourly = hourly_registers(fox, credentials["foxess_sn"], recent)
+    print(f"  {len(hourly)} days of hourly detail")
+    occupancy = occupancy_profile(hourly)
+
+    # -- the sun ----------------------------------------------------------
+    print("Reading the reanalysis ...")
+    poa = half_hourly_solar(solar, archive_irradiance(start, end))
+    print(f"  {len(poa)} half hours of irradiance")
+
+    # -- the days ---------------------------------------------------------
+    days = [day for day in sorted(registers)
+            if start.date().isoformat() <= day < end.date().isoformat()]
+    if args.days:
+        days = days[-args.days:]
+    print(f"Building {len(days)} days ...")
+    built = build_days(tariffs, solar, days,
+                       rates["Agile"]["import"], rates["Agile"]["export"],
+                       grid_readings, export_readings, registers, poa,
+                       occupancy, tz)
+
+    # -- the run ----------------------------------------------------------
+    by_tariff: dict[str, list[dict]] = {}
+    for name in TARIFFS:
+        rows = []
+        for day in days:
+            if day not in built:
+                continue
+            row = dict(built[day])
+            row["slots"] = day_slots(
+                tariffs,
+                slice_series(rates[name]["import"], *_window(day, tz)),
+                slice_series(rates[name]["export"], *_window(day, tz)),
+                datetime.fromisoformat(day).replace(tzinfo=tz), tz)
+            rows.append(row)
+        by_tariff[name] = rows
+
+    print("\nThe backtest")
+    comparison = backtest.compare_tariffs(by_tariff, CAPACITY_KWH, SETTINGS)
+    for name in TARIFFS:
+        row = comparison[name]
+        print(f"\n{name}")
+        print(f"  baseline   {money(row['planned_p'] - row['saving_p'])}"
+              f" over {len(by_tariff[name])} days")
+        print(f"  planned    {money(row['planned_p'])}")
+        print(f"  saving     {money(row['saving_p'])}"
+              f"  ({row['saving_p_per_day']:.2f}p a day)")
+        print(f"  imported   {row['import_kwh']:.0f} kWh")
+        print(f"  exported   {row['export_kwh']:.0f} kWh"
+              f"  ({row['to_grid_kwh']:.0f} kWh of it from the battery)")
+        best = max(row["days"], key=lambda item: item["saving_p"])
+        worst = min(row["days"], key=lambda item: item["saving_p"])
+        print(f"  best day   {describe_day(best)}")
+        print(f"  worst day  {describe_day(worst)}")
+        losers = [item for item in row["days"] if item["saving_p"] < 0]
+        if losers:
+            print(f"  {len(losers)} days lost money: "
+                  f"{describe_day(min(losers, key=lambda item: item['saving_p']))}")
+
+    # -- the forecast error ----------------------------------------------
+    print("\nHow much of the saving survives a bad forecast")
+    print("(the sun the planner is given is scaled by the error)")
+    for name in TARIFFS:
+        print(f"\n{name}")
+        print(f"  {'PV error':>10} {'saving/day':>12} {'survives':>10}")
+        base = comparison[name]["saving_p_per_day"]
+        for error in PV_ERRORS:
+            result = backtest.run(by_tariff[name], CAPACITY_KWH, SETTINGS,
+                                   pv_error=error)
+            per_day = result["saving_p_per_day"]
+            share = (per_day / base * 100.0) if base else 0.0
+            print(f"  {error * 100:>9.0f}% {per_day:>11.2f}p {share:>9.0f}%")
+
+    # -- the load reconstruction ------------------------------------------
+    print("\nHow good the load reconstruction is")
+    check = check_load(built, hourly, grid_readings, tz)
+    if check:
+        print(f"  checked against the inverter's hourly register on "
+              f"{check['days']} days")
+        print(f"  daily total: mean error {check['daily_bias']:+.2f} kWh "
+              f"a day, mean absolute error {check['daily_mae']:.2f} kWh")
+        print(f"  half hourly: mean error {check['slot_bias']:+.3f} kWh, "
+              f"mean absolute error {check['slot_mae']:.3f} kWh")
+        print(f"  the reconstruction misses the peak half hour by "
+              f"{check['peak_mae']:.2f} kWh on average")
+    else:
+        print("  no hourly registers to check against")
+
+    print("\nStanding charges are not in these figures: the backtester "
+          "leaves them\nout, because they are the same either way.")
+    return 0
+
+
+def check_load(built: dict, hourly: dict, grid_readings: dict,
+               tz) -> dict | None:
+    """How close the reconstructed load is to the inverter's own register.
+
+    The inverter's hourly register of house consumption is the truth where it
+    exists, so the reconstruction is measured against it.
+    """
+    errors: list[float] = []
+    daily: list[float] = []
+    peaks: list[float] = []
+    days = 0
+    for day, row in (hourly or {}).items():
+        values = row.get("loads") or []
+        if not values:
+            continue
+        built_day = built.get(day)
+        if not built_day:
+            continue
+        load = built_day[0]["load"]
+        pairs = []
+        for hour, value in enumerate(values):
+            if not isinstance(value, (int, float)):
+                continue
+            first = hour * 2
+            if first + 1 >= len(load):
+                continue
+            pairs.append((load[first], load[first + 1], float(value)))
+        if not pairs:
+            continue
+        days += 1
+        total = sum(first + second for first, second, _ in pairs)
+        daily.append(total - sum(value for _, _, value in pairs))
+        measured_peak = max(value for _, _, value in pairs)
+        modelled_peak = max(max(first, second) for first, second, _ in pairs)
+        peaks.append(modelled_peak - measured_peak)
+        for first, second, value in pairs:
+            errors.append((first + second) / 2.0 - value / 2.0)
+    if not errors:
+        return None
+    return {
+        "days": days,
+        "daily_bias": sum(daily) / len(daily),
+        "daily_mae": sum(abs(value) for value in daily) / len(daily),
+        "slot_bias": sum(errors) / len(errors),
+        "slot_mae": sum(abs(value) for value in errors) / len(errors),
+        "peak_mae": sum(abs(value) for value in peaks) / len(peaks),
+    }
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

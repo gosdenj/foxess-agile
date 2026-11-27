@@ -52,6 +52,8 @@ def new_state() -> dict[str, Any]:
         # The forecasts that were made, by day and by half hour, so that
         # tomorrow they can be judged against what the sky actually did.
         "pv_forecast": {},
+        # The dump that is waiting to be judged.
+        "dump_pending": None,
     }
 
 
