@@ -100,3 +100,7 @@ POLL_FOXESS = 300        # the datalogger uploads every five minutes
 POLL_METER = 600         # the live meter
 POLL_HOURLY = 3600       # rates and forecasts
 POLL_DAILY = 86400       # the settled readings that feed the learning
+
+#: How often the array's production report is read. It is a month at a time
+#: and barely changes, so it is not fetched on every cycle.
+PV_REPORT_INTERVAL = 21600

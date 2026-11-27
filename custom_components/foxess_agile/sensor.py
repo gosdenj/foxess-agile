@@ -131,8 +131,19 @@ def _pv_tomorrow(data: dict[str, Any]) -> Any:
 
 
 def _pv_attributes(data: dict[str, Any]) -> dict[str, Any]:
-    """Whether the forecast has been checked against reality."""
-    return {"calibrated": data.get("pv_calibrated")}
+    """Whether the forecast has been checked against reality.
+
+    The measured size of the array is worth showing: it is what the
+    calibration found, and it is often not what the array is believed to be.
+    """
+    calibration = data.get("pv_calibration") or {}
+    return {
+        "calibrated": data.get("pv_calibrated"),
+        "measured_kwp": calibration.get("kwp"),
+        "factor": calibration.get("factor"),
+        "calibration_days": calibration.get("days"),
+        "calibration_note": calibration.get("note"),
+    }
 
 
 def _plan_value(data: dict[str, Any], key: str) -> Any:

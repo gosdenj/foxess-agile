@@ -292,6 +292,36 @@ November export is nil because the array cannot cover the load. Summer export
 is where the money is, and the export MPAN's history only holds ~6 days, so
 the plan's savings estimate is built from the PV forecast, not history.
 
+**The forecast was over-predicting the sun by three quarters.** Measured on
+27 November 2026 against the inverter's own production report (28 days,
+1 October to 27 November): with the array's nameplate size and a performance
+ratio of 0.85, the forecast promised **208 kWh** where the array actually made
+**119 kWh** — a ratio of **0.57**. The forecast was promising **1.75×** what
+the panels deliver.
+
+The error is not a constant offset. On bright days the forecast is roughly
+twice what the array makes (8 November: 11.9 kWh forecast, 6.2 kWh made;
+13 November: 12.9 against 5.9) and on dull days it is nearly right
+(15 November: 4.2 against 4.3; 20 November: 2.6 against 2.9). That is the
+signature of a plane-of-array model that over-states the clear-sky
+irradiance, not of an array that is the wrong size.
+
+The **calibration is what fixes it**: fitting the measured production against
+the forecast's irradiation gives a factor of **2.98 kWh per kWh/m²**, which
+at a performance ratio of 0.85 implies an array of **3.51 kWp** rather than
+the 5.53 kWp it is believed to be. The forecast that comes out of that is
+honest, and it is the forecast the dump gate is judged against — so the gate
+would have been judging a forecast that was three quarters too generous.
+
+The calibration was **not wired up** in the first cut of the code: the
+coordinator fetched the forecast but never fitted it, so the integration
+would have run on the uncalibrated forecast forever. It is now fitted on
+every cycle from the production report, and the measured size is on the
+solar sensors.
+
+The same numbers are in `foxess-dashboard`, so that dashboard's forecast is
+over-predicting by the same factor.
+
 ### 2.8 What you already have that we can reuse
 
 `~/GitHub/foxess/foxess-dashboard` already contains, standard-library only:
@@ -947,6 +977,15 @@ rejected with `errno 42023`. Write the current schedule back unchanged, then
 write it with one window split in two, so the catch-all overlaps two groups
 instead of one. *Decides:* whether the budget can be spent on a catch-all plus
 specific windows.
+
+*Evidence so far, from reading the device and not writing to it:* the
+inverter is **running** those overlapping groups, so the device accepts them
+at least when the app puts them there. The writer therefore refuses
+overlaps for a plan — where two windows disagreeing about the same moment is
+a contradiction — but allows them for a restore, because a restore that
+refused to put back what was there would not be a safety net. The test is
+still worth running, because "the app can write it" and "the API can write
+it" may not be the same thing.
 
 **Test 3 — is the window end inclusive or exclusive?**
 The app writes `endMinute: 0` for some windows and `endMinute: 59` for others,

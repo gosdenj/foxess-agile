@@ -41,7 +41,7 @@ from .const import (
 from .foxess_api import FoxESS, FoxESSError
 from .octopus_api import Octopus, OctopusError
 from .planner import apply_gate, evaluate_dump, next_action, plan
-from .solar import Solar
+from .solar import Solar, SolarError
 from .tariffs import build_slots, priced, summarise
 from .writer import WriteError, groups_from_plan, write
 
@@ -94,6 +94,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.backup: list[dict] = []
         self._last_write: datetime | None = None
         self._last_groups: list[dict] = []
+        self._pv_report_at: datetime | None = None
 
     # -- helpers ------------------------------------------------------------
 
@@ -196,7 +197,32 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._series = series
 
     async def _async_poll_sky(self, data: dict[str, Any]) -> None:
-        """The forecast, and what has been learned about it."""
+        """The forecast, and what has been learned about it.
+
+        The forecast is calibrated against what the array actually made: the
+        ratio of the two is the measurement that turns a guess about the
+        array's size into a number.  The production report is per month and
+        barely changes, so it is not fetched on every cycle.
+        """
+        now = datetime.now(self.tz)
+        if self._pv_report_at is None or \
+                now - self._pv_report_at > PV_REPORT_INTERVAL:
+            self._pv_report_at = now
+            try:
+                pv_daily = await self.hass.async_add_executor_job(
+                    self.foxess.pv_history, 2, now.date())
+                if pv_daily:
+                    calibration = await self.hass.async_add_executor_job(
+                        self.solar.calibrate, pv_daily)
+                    data["pv_calibration"] = {
+                        "factor": calibration.get("factor"),
+                        "kwp": calibration.get("kwp"),
+                        "days": calibration.get("days"),
+                        "note": calibration.get("note", ""),
+                    }
+            except (FoxESSError, SolarError) as exc:
+                _LOGGER.debug("the solar calibration could not be fitted: %s", exc)
+
         forecast = await self.hass.async_add_executor_job(self.solar.forecast_kwh)
         data["pv_today_kwh"] = round(self._pv_for(forecast, 0), 2)
         data["pv_tomorrow_kwh"] = round(self._pv_for(forecast, 1), 2)

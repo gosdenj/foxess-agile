@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from datetime import date
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -42,6 +43,26 @@ EXTRA_NUMERIC_FIELDS = (
     "fdPwr", "fdSoc", "maxSoc", "minSocOnGrid",
     "importLimit", "exportLimit", "pvLimit", "reactivePower",
 )
+
+#: The production report's name for the array's daily energy.
+PV_TOTAL_VARIABLE = "PVEnergyTotal"
+
+
+def _report_values(result: Any, variable: str) -> list:
+    """The values of one variable in a production report.
+
+    The report's entries come back in the order they were asked for, each
+    with a name and a positional list of values.
+    """
+    for entry in result or []:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("variable") or entry.get("name")
+        if name == variable:
+            values = entry.get("values")
+            if isinstance(values, list):
+                return values
+    return []
 
 
 def md5(text: str) -> str:
@@ -340,6 +361,64 @@ class FoxESS:
             self.last_error = None
 
     # -- telemetry ---------------------------------------------------------
+
+    def daily_pv(self, year: int, month: int) -> dict[str, float]:
+        """The array's production for each day of a month, in kWh.
+
+        The production report gives one value per day of the month,
+        positionally, so the first value is the first of the month.  A day
+        with nothing in it - a day in the future, or a day with no sun - is
+        left out rather than reported as zero, because zero is also what an
+        unreadable day looks like and the two mean different things.
+        """
+        sn = self._require_sn()
+        result = self.request("/op/v0/device/report/query", {
+            "sn": sn,
+            "dimension": "month",
+            "variables": [PV_TOTAL_VARIABLE],
+            "year": year,
+            "month": month,
+            "day": 28,
+        }).get("result")
+        values = _report_values(result, PV_TOTAL_VARIABLE)
+        out: dict[str, float] = {}
+        for index, value in enumerate(values):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number <= 0:
+                continue
+            try:
+                day = date(year, month, index + 1)
+            except ValueError:
+                break
+            out[day.isoformat()] = number
+        return out
+
+    def pv_history(self, months: int = 2,
+                   today: date | None = None) -> dict[str, float]:
+        """The array's daily production over the last few months.
+
+        The forecast is calibrated against this: the ratio of what the array
+        made to the sun that fell on it is the measurement that turns the
+        forecast from an assumption into a number.
+        """
+        today = today or date.today()
+        out: dict[str, float] = {}
+        for back in range(max(1, int(months))):
+            year = today.year
+            month = today.month - back
+            while month < 1:
+                month += 12
+                year -= 1
+            try:
+                out.update(self.daily_pv(year, month))
+            except FoxESSError:
+                # A month the device will not report is not a reason to give
+                # up on the others.
+                continue
+        return out
 
     def real_time(self, variables: list[str] | None = None) -> dict:
         """Read live values from the device.

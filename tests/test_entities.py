@@ -123,6 +123,7 @@ DATA = {
     "inverter_time": "2026-11-27T18:00:00",
     "pv_today_kwh": 6.75, "pv_tomorrow_kwh": 7.1, "pv_note": "",
     "pv_calibrated": True,
+    "pv_calibration": {"factor": 2.98, "kwp": 3.51, "days": 18, "note": ""},
     "confidence": {"score": 0.82, "dump_factor": 0.5, "realisation": 1.02,
                    "spread": 0.05, "dump_score": 0.0, "samples": 4,
                    "dump_samples": 0, "days": 3, "load_samples": 96},
@@ -231,8 +232,13 @@ class SensorTest(unittest.TestCase):
         """The numbers the plan rests on."""
         self.assertEqual(self.values["pv_forecast_today"], 6.75)
         self.assertEqual(self.values["pv_forecast_tomorrow"], 7.1)
-        self.assertEqual(self.attributes["pv_forecast_today"],
-                         {"calibrated": True})
+        self.assertEqual(self.attributes["pv_forecast_today"], {
+            "calibrated": True,
+            "measured_kwp": 3.51,
+            "factor": 2.98,
+            "calibration_days": 18,
+            "calibration_note": "",
+        })
         self.assertEqual(self.values["planned_import_cost"], 42.51)
         self.assertEqual(self.attributes["planned_import_cost"],
                          {"import_kwh": 3.456})
