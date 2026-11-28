@@ -94,6 +94,16 @@ and the plan it made was then played out against what actually happened.
 not fragile: the trade it makes is a trade the *prices* make, and the prices
 are known exactly; the forecast only decides how much sun there is to sell.
 
+There is a trap here that is worth naming. The shipped backtester has a
+forecast-error knob that scales the sun and the load it is given - and then
+uses the scaled figures for the baseline as well. That measures a *different
+world*, not a wrong forecast, and it shows: the saving it reports goes **up**
+when the sun is scaled up (Agile: 248.0p a day at no error, 254.1p at +15 %,
+258.0p at +30 %). A real forecast error cannot make the saving go up. The
+error is applied here where it belongs - the planner is given a wrong
+forecast, and the plan it makes is then played out against what actually
+happened - and the saving goes down, as it should.
+
 ## The weak points, stated plainly
 
 A backtest is only as good as the data it is run on, and two things in this
@@ -110,18 +120,30 @@ metered import was negligible, because those are the half hours the battery
 was serving the house in. The day's total is then the inverter's own register
 of house consumption for that day, which is a measurement.
 
-Checked against the inverter's *hourly* register of house consumption, where
-that exists, the reconstruction is close through the day and the evening and
-least good in the small hours:
+Checked against the inverter's *hourly* register of house consumption on the
+30 days where both exist:
 
-| | Error against the inverter's hourly register |
-|---|---|
-| Daytime and evening half hours | 0.2 to 0.4 kWh |
-| 02:00 to 04:30, where the battery charges | up to 1.6 kWh |
+| | Error |
+|---|---:|
+| Half hour by half hour, average | 0.16 kWh |
+| The evening peak half hour, average | 0.48 kWh |
+| The worst half hour on any day | 1.6 kWh, in the 02:00–04:30 charging window |
 
-That is the honest weakness. The small hours are exactly where the plan buys
-the energy it sells in the evening, so the size of the arbitrage is uncertain
-by roughly that much - a few pence a day, not tens of pence.
+So the shape is good - a sixth of a kilowatt hour in the average half hour -
+and the worst case is the small hours, which is where the plan buys the
+energy it sells in the evening. The size of the arbitrage is uncertain by
+roughly that much: a few pence a day, not tens of pence.
+
+Two more things worth knowing about the data, because they bound what any
+backtest of this house can claim:
+
+- The metered import agrees with the inverter's own grid register to
+  **+0.60 kWh a day** on average, worst +0.98. The metered export agrees to
+  **−0.01 kWh a day**. Two independent instruments, and they agree.
+- The inverter's **daily and hourly registers of house consumption differ by
+  1.52 kWh a day** - about a ninth of the house's use. That is the device
+  disagreeing with itself, and it is a floor on the uncertainty here that no
+  amount of care in the reconstruction can get under.
 
 **The sun comes from a reanalysis, not from the array.** The forecast's
 irradiance is used for the shape of the day; the *amount* is calibrated

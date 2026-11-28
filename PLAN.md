@@ -1051,12 +1051,25 @@ Each test records its result in `NOTES.md`, and each one has a restore step.
 
 ## 7. Open questions
 
-**The tariff is the big one, and it is partly answered.** You are on Flux
-today and want Agile. On the measured numbers, Agile's import is dearer at
-every hour of the day and Agile's export is better at every hour, and Flux is
-sold as a matched pair so Octopus will not let you keep Flux import and add
-Agile Outgoing export. The software is tariff-agnostic either way, and it will
-measure the difference rather than assert it.
+**The tariff is the big one, and the backtest has answered it.** You are on
+Flux today and want Agile. Run over 210 real days with the prices as they
+were published, the planner saves **£631.18** under Flux against **£520.79**
+under Agile - and once the standing charges are counted, which are not the
+same on the two tariffs (Flux's import standing charge is 47.47p a day,
+Agile's is 59.26p), the house would be **£50.74 in credit** under Flux and
+**would pay £183.62** under Agile.
+
+The reason is the export peak. Flux pays **30.16p** between 16:00 and 19:00
+against an import of **16.09p** in the small hours, so a battery that buys
+overnight and sells in the evening makes about 11p a kWh net. Agile's export
+tracks the wholesale market and is usually below its own import rate at the
+same hour, so the same trade does not pay there.
+
+**So: stay on Flux.** The one thing that could change the answer is being
+able to keep Flux import *and* move the export side to Agile Outgoing, which
+would take the best of the two - Flux's cheap band and peak against Agile's
+export rates. The software is tariff-agnostic and will measure it either way;
+the question is for Octopus.
 
 **The meter arrangement, read from the account** (which settles the second
 question below on its own):
