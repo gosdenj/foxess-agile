@@ -172,6 +172,25 @@ check("window.customCards registered", global.window.customCards.length === 1
   && global.window.customCards[0].type === "foxess-agile-card");
 check("getCardSize() is 6", new Klass().getCardSize() === 6);
 
+/* The card has no shadow root: it sets its own innerHTML.  A ":host" rule
+   therefore matches nothing, and every colour the card defines would be
+   undefined - the bars would have no colour at all and the buttons would
+   have no border.  The colours have to be set on the element itself. */
+console.log("1b. the stylesheet");
+const cardSource = fs.readFileSync(CARD, "utf8");
+check("no :host rules",
+  !cardSource.includes(":host {")
+  && !cardSource.includes(":host(")
+  && !cardSource.includes(":host["),
+  "the card has no shadow root, so :host matches nothing");
+check("the colours are set on the element",
+  cardSource.includes("foxess-agile-card {")
+  && cardSource.includes("--agile-hold"));
+check("the dark theme is set on the element",
+  cardSource.includes('foxess-agile-card[data-theme="dark"]'));
+check("the light theme is set on the element",
+  cardSource.includes('foxess-agile-card[data-theme="light"]'));
+
 console.log("2. setConfig");
 const card = new Klass();
 card.setConfig({ type: "custom:foxess-agile-card" });

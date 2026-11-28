@@ -115,7 +115,10 @@ function formatNumber(value, decimals) {
 }
 
 const STYLES = `
-:host {
+/* The card has no shadow root, so its own colours are set on the element
+   itself.  A ":host" rule would never match anything, and every colour
+   below would fall back to nothing at all. */
+foxess-agile-card {
   --agile-text: var(--primary-text-color, #1c1c1c);
   --agile-muted: var(--secondary-text-color, #6a6a6a);
   --agile-line: var(--divider-color, #dcdcdc);
@@ -128,7 +131,7 @@ const STYLES = `
   display: block;
 }
 
-:host([data-theme="dark"]) {
+foxess-agile-card[data-theme="dark"] {
   --agile-track: rgba(210, 210, 210, 0.2);
   --agile-hold: #9aa0a6;
   --agile-charge: #5aa0ff;
@@ -137,7 +140,7 @@ const STYLES = `
   --agile-chip: rgba(210, 210, 210, 0.16);
 }
 
-:host([data-theme="light"]) {
+foxess-agile-card[data-theme="light"] {
   --agile-track: rgba(120, 120, 120, 0.16);
   --agile-hold: #8a9099;
   --agile-charge: #2f7fd1;
@@ -324,6 +327,17 @@ ha-card {
   position: relative;
 }
 
+/* The chart is its own box, so the marker that says "this is now" can be
+   drawn over the bars without drawing over the time and the price. */
+.agile-chart {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  position: relative;
+}
+
 .agile-slots.banded .agile-slot {
   flex: 1 0 64px;
   max-width: 140px;
@@ -339,11 +353,11 @@ ha-card {
 .agile-slot.charge .agile-bar { background: var(--agile-charge); }
 .agile-slot.discharge .agile-bar { background: var(--agile-discharge); }
 
-.agile-slot.current::before {
+.agile-slot.current .agile-chart::before {
   content: "";
   position: absolute;
   top: 0;
-  bottom: -1px;
+  bottom: 0;
   left: 50%;
   width: 2px;
   margin-left: -1px;
@@ -1068,16 +1082,22 @@ class FoxESSAgileCard extends HTMLElement {
       classes.push("current");
     }
 
+    // A band is wide enough for its price to be written under it; half an
+    // hour is not.  There the price is only written under the columns that
+    // are labelled, and the rest is in the tooltip, so the row of prices
+    // does not turn into a smear.
+    const labelled = banded || current || index % 4 === 0 || index === total - 1;
     const timeLabel = banded
       ? this._time(column.start)
       : this._slotTime(column, index, total, current);
+    const priceLabel = labelled ? formatPence(price) : "";
     const title = this._slotTitle(column, banded);
 
     return `
       <div class="${classes.join(" ")}" title="${escapeHtml(title)}">
-        <div class="agile-bar" style="height: ${height.toFixed(1)}%"></div>
+        <div class="agile-chart"><div class="agile-bar" style="height: ${height.toFixed(1)}%"></div></div>
         <div class="agile-slot-time">${escapeHtml(timeLabel)}</div>
-        <div class="agile-slot-price">${escapeHtml(formatPence(price))}</div>
+        <div class="agile-slot-price">${escapeHtml(priceLabel)}</div>
       </div>
     `;
   }
