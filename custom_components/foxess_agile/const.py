@@ -21,7 +21,10 @@ DEFAULT_TILT = 35
 DEFAULT_AZIMUTH = 45
 DEFAULT_PERFORMANCE_RATIO = 0.85
 DEFAULT_DRY_RUN_DAYS = 7
-DEFAULT_GROUP_BUDGET = 8
+#: How many schedule windows the inverter will take.  Zero means "whatever
+#: the device says", which is what it is set to: the H1-5.0-E-G2 here reports
+#: 96, so the plan is never short of room and nothing is ever folded away.
+DEFAULT_GROUP_BUDGET = 0
 DEFAULT_INVERTER_KW = 5.0
 DEFAULT_DEGRADATION_P = 1.0
 DEFAULT_FALLBACK_LOAD_KWH = 0.35

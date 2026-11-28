@@ -114,13 +114,19 @@ def _touching(previous: dict[str, Any], following: dict[str, Any]) -> bool:
 
 
 def groups_from_plan(plan_slots: list[dict], settings: dict[str, Any],
-                     budget: int = 8) -> list[dict]:
+                     budget: int = 0) -> list[dict]:
     """The fewest windows that express the plan.
 
     Half hours that do the same thing with the same limits become one window.
     If that is still more windows than the inverter will take, the windows
     that matter least are folded into plain holds - the ones where being
     right about the time of day would gain the least - until it fits.
+
+    *budget* is how many windows the inverter will take.  Zero means "as
+    many as it will take", which is what the device reports and what the
+    coordinator passes: a budget set too low would fold away windows that
+    the inverter had room for, and every folded window is money left on the
+    table.
 
     The windows are returned in the shape ``scheduler/enable`` wants, with
     ``extraParam`` already filled in.
@@ -180,7 +186,11 @@ def groups_from_plan(plan_slots: list[dict], settings: dict[str, Any],
     # one at a time, least valuable first, until the plan fits. Only when
     # there is nothing left to fold - every window is already a hold and they
     # still do not all match - are two neighbours joined to make room.
-    budget = max(1, int(budget))
+    if budget > 0:
+        budget = max(1, int(budget))
+    else:
+        # As many as it will take: nothing is folded away.
+        budget = max(1, len(windows))
     while len(windows) > budget:
         before = len(windows)
 

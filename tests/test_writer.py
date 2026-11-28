@@ -93,6 +93,20 @@ class GroupsFromPlanTest(unittest.TestCase):
         self.assertEqual(groups[0]["startHour"], 10)
         self.assertEqual(groups[0]["endMinute"], 59)
 
+    def test_no_budget_folds_nothing_away(self):
+        """As many windows as it will take: nothing is given up.
+
+        The device says how many windows it will take - 96 on this one - so
+        a plan is never short of room, and folding a window away would throw
+        away money the inverter had space for.
+        """
+        slots = [plan_slot(index, 10 + index, 0, "charge", 2.5)
+                 for index in range(6)]
+        groups = writer.groups_from_plan(slots, SETTINGS, 0)
+        self.assertEqual(len(groups), 6)
+        self.assertTrue(all(group["workMode"] == "ForceCharge"
+                            for group in groups))
+
     def test_the_groups_reserve_is_the_configured_reserve(self):
         """``minSocOnGrid`` is the reserve, in every window.
 

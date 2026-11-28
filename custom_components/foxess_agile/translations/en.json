@@ -30,7 +30,7 @@
           "reserve_soc": "Reserve state of charge (%)",
           "max_soc": "Maximum state of charge (%)",
           "inverter_kw": "Inverter rating (kW)",
-          "group_budget": "Maximum schedule windows",
+          "group_budget": "Maximum schedule windows (0 = as many as the inverter takes)",
           "degradation_p": "Battery degradation (p/kWh)",
           "timezone": "Timezone",
           "mode": "Mode"
@@ -73,7 +73,7 @@
           "reserve_soc": "Reserve state of charge (%)",
           "max_soc": "Maximum state of charge (%)",
           "inverter_kw": "Inverter rating (kW)",
-          "group_budget": "Maximum schedule windows",
+          "group_budget": "Maximum schedule windows (0 = as many as the inverter takes)",
           "degradation_p": "Battery degradation (p/kWh)",
           "timezone": "Timezone",
           "mode": "Mode"

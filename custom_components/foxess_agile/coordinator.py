@@ -114,6 +114,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._history_factor_at: date | None = None
         self._history_factor: float | None = None
         self._history_factors: dict[str, float] = {}
+        self._scheduler: dict[str, Any] = {}
 
     # -- helpers ------------------------------------------------------------
 
@@ -169,6 +170,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._async_learn_from_readings()
             await self._async_judge_the_dump(
                 (datetime.now(self.tz).date() - timedelta(days=1)).isoformat())
+            await self._async_read_device(data)
             await self._async_make_plan(data)
             await self._async_maybe_write(data)
         except Exception as exc:  # noqa: BLE001 - a poll must not crash the app
@@ -406,8 +408,23 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["import_price"] = (current[0].get("import_p") if current else None)
         data["export_price"] = (current[0].get("export_p") if current else None)
 
-        groups = groups_from_plan(result.get("slots") or [], self._settings())
+        groups = groups_from_plan(result.get("slots") or [], self._settings(),
+                                  self._group_budget(data))
         data["groups"] = groups
+
+    def _group_budget(self, data: dict[str, Any]) -> int:
+        """How many schedule windows the plan may use.
+
+        The inverter says how many it will take, and that is the number to
+        use: a budget set lower than the device's own limit folds windows
+        away that the inverter had room for, and every folded window is money
+        left on the table.  The configured budget is only a fallback for the
+        case where the device has not been asked yet.
+        """
+        limit = int(data.get("max_group_count") or 0)
+        if limit > 0:
+            return limit
+        return int(self._settings().get("group_budget", 0))
 
     def _pv_series(self, slots: list[dict]) -> list[float]:
         """The forecast sunlight for each slot, in order."""
@@ -438,6 +455,30 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # -- writing --------------------------------------------------------------
 
+    async def _async_read_device(self, data: dict[str, Any]) -> None:
+        """What the inverter will take, and what is on it now.
+
+        The device says how many schedule windows it will accept - 96 on this
+        one - and that is what the plan is allowed to use.  It is read once
+        per cycle, before the plan is made, and the write reuses it.
+        """
+        try:
+            current = await self.hass.async_add_executor_job(
+                self.foxess.scheduler_get)
+        except FoxESSError as exc:
+            _LOGGER.debug("the inverter's schedule could not be read: %s", exc)
+            return
+        self._scheduler = current
+        data["properties"] = current.get("properties") or {}
+        data["max_group_count"] = int(current.get("maxGroupCount") or 0)
+
+    async def _async_current_schedule(self) -> dict[str, Any]:
+        """The schedule on the inverter now, read this cycle if need be."""
+        if not self._scheduler:
+            self._scheduler = await self.hass.async_add_executor_job(
+                self.foxess.scheduler_get)
+        return self._scheduler
+
     async def _async_maybe_write(self, data: dict[str, Any]) -> None:
         """Write the plan, if the mode allows it and it is worth it."""
         groups = data.get("groups") or []
@@ -449,7 +490,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["state"] = "suggest"
             return
 
-        current = await self.hass.async_add_executor_job(self.foxess.scheduler_get)
+        current = await self._async_current_schedule()
         data["properties"] = current.get("properties") or {}
         data["max_group_count"] = current.get("maxGroupCount", 0)
 
