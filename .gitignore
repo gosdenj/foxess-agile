@@ -19,3 +19,6 @@ secrets.yaml
 
 # The output of the local tools - a run's numbers, not the tool
 tools/*.out
+
+# A copy of the inverter's own schedule, taken before the live tests write
+tools/live_test_backup.json

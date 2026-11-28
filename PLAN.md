@@ -1004,11 +1004,33 @@ against the live inverter, in order, with a restore between them, and each is
 as what is already there*, so a test that goes wrong leaves the inverter doing
 exactly what it was doing before.
 
+**They are written and ready: `tools/live_test.py`.** It does nothing without
+a test number and `--yes`, so it cannot be run by accident:
+
+```bash
+python3 tools/live_test.py --test 1        # shows the schedule, writes nothing
+python3 tools/live_test.py --test 1 --yes  # writes, then restores
+python3 tools/live_test.py --restore        # put the backed-up schedule back
+```
+
+The schedule is copied to `tools/live_test_backup.json` before anything is
+written, so it can be put back by hand if a test goes wrong.
+
+**They have not been run.** The decision was to leave the integration
+read-only for now and let the dry run go first; the five questions stay open
+until then, and the writer is written to be safe without the answers.
+
 **Test 1 — how many groups does it take?**
 Split one existing window into two halves and write it: `12:00–13:00` becomes
 `12:00–12:30` and `12:30–13:00`. Same behaviour, one more group. Keep going:
 6, 8, 12, 16, 24, 48. Find where the write is refused and stop. Restore the
 original four afterwards. *Decides:* `group_budget`.
+
+*Evidence so far:* the device declares **96** on the v3 read, which is the
+endpoint the software writes to; the v0 and v1 reads return eight groups
+because they include four disabled placeholders. The plan now uses the
+device's declared limit, so nothing is folded away. What the *write* accepts
+is still worth finding out.
 
 **Test 2 — are overlapping groups allowed?**
 The app's own schedule has a full-day `SelfUse` group overlapping three
@@ -1111,8 +1133,11 @@ non-half-hourly export profile, not a business profile. So:
 | Interface | HACS custom integration, no container |
 | Repository | `github.com/gosdenj/foxess-agile`, public |
 | Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
-| Reserve | 30 % (`minSocOnGrid` in every group, ~3.5 kWh) |
-| Tariffs | detected from the account; both sides compared by the software |
+| Reserve | **30 %** — confirmed, knowing it costs 72.5p a day against the inverter's own 10 % floor, and that it does *not* cost the evening peak |
+| Tariff | **Flux** — confirmed; the backtest puts it £234 the better choice over 210 days. Worth asking Octopus whether Flux import can be paired with Agile Outgoing export, which would be better still |
+| Licence | **MIT** — confirmed |
+| The five live tests | **deferred**; written and ready in `tools/live_test.py`, and the integration stays read-only until they are run |
+| The house's own history | optional; the setup step and the seeding are in place, and it needs the URL, key, table and column names |
 | Dump | gated on the solar forecast, the load prediction and the learned dump score |
 | Learning | four EWMA models — load profile, daily scale, PV realisation, dump outcome |
 | PV | calibrated Open-Meteo plane-of-array forecast, ported from the dashboard |

@@ -21,7 +21,7 @@ the integration has been in a dry run for seven days.
 ## Setup
 
 Settings → Devices & services → **Add integration** → **FoxESS Agile**. The
-setup is three steps, and each one checks what it is given against the live
+setup is four steps, and each one checks what it is given against the live
 API before it moves on, so a key that is wrong is found here rather than three
 days later when the schedule does not appear.
 
@@ -38,6 +38,9 @@ days later when the schedule does not appear.
    starts at `dry_run`, where the plan is worked out but nothing is written to
    the inverter. The step also takes the array's tilt and azimuth, the battery's
    limits, and the inverter's rating.
+4. **The house's own history (optional).** The URL, key and table of a
+   Supabase database holding two years of production and consumption. Leave
+   them blank to skip it - see below for what it is for.
 
 ## What it does
 
@@ -99,6 +102,36 @@ python3 tools/history_report.py \
 The URL, key and table can also be given as `SUPABASE_URL`, `SUPABASE_KEY`
 and `SUPABASE_TABLE` in the environment, so the key does not have to appear in
 the shell's history.
+
+## What it is worth
+
+The planner was run over **210 real days** - 1 May to 26 November 2026 - with
+the prices as they were published and the house's own record of what it
+actually did. The full method, the data's weak points and the numbers are in
+**[docs/BACKTEST.md](docs/BACKTEST.md)**.
+
+| | Agile | Flux |
+|---|---:|---:|
+| The house alone, over 210 days | £621.03 | £522.02 |
+| With the planner | £100.24 | **−£109.16** |
+| Saved, over 210 days | £520.79 | **£631.18** |
+| Saved, a day | 248.0p | **300.6p** |
+
+Once the standing charges are counted - which are not the same on the two
+tariffs - the house would be **£50.74 in credit** under Flux and would **pay
+£183.62** under Agile.
+
+The reason is not subtle. Flux pays **30.16p** for export between 16:00 and
+19:00 against an import of **16.09p** in the small hours, so a battery that
+buys overnight and sells in the evening makes about 11p a kWh net. Agile's
+export tracks the wholesale market and usually sits below its own import rate
+at the same hour, so the same trade does not pay there. None of that is
+written into the code: the program simply compares what a kWh is worth sold
+with what it is worth kept, slot by slot.
+
+A forecast that is a third wrong still keeps 96 % of the saving, because the
+trade the plan makes is a trade the *prices* make, and the prices are known
+exactly.
 
 ## The Lovelace card
 
@@ -167,12 +200,20 @@ Assistant ever names them differently.
   `mode: dry_run`.
 - **The reserve is never planned below.** Every window the planner asks for
   carries the reserve as its floor, and the program will not schedule a
-  discharge that takes the battery below it.
+  discharge that takes the battery below it - not to serve the house and not
+  to feed the grid. The reserve is also written to the inverter as
+  `minSocOnGrid`, so the plan and the device agree about it.
 - **The schedule is backed up before it is replaced**, so the one that was
   there can be put back.
 - **A write that does not take is noticed.** The schedule is checked before it
   is written and read back afterwards. If the inverter refuses it, or what
   comes back is not what was sent, the integration says so and stops writing.
+
+The reserve is a choice, and it has a price: measured over 21 real November
+days, moving it from the inverter's own 10 % floor to 30 % costs **72.5p a
+day** - about £21 a month - and buys 3.5 kWh of cover in an outage instead
+of 1.15 kWh. It does not cost the evening peak: the planner buys in the small
+hours and covers 16:00-19:00 from the battery at any reserve from 0 % to 40 %.
 
 ## The design
 
@@ -194,6 +235,26 @@ node tests/card-smoke-test.js            # the card, against a stub DOM
 The tests deliberately avoid the network: no test calls Octopus, FoxESS or
 Open-Meteo. The ones that need Home Assistant run against a small stub of it
 in `tests/ha_stub`.
+
+The tools in `tools/` do talk to the network, and they are the ones that
+produce the numbers in `docs/BACKTEST.md`:
+
+| Tool | What it does |
+|---|---|
+| `tools/backtest_run.py` | the backtest: the planner, the prices as they were, the house's own record |
+| `tools/reserve_compare.py` | what the reserve costs, and what the house's own rule costs |
+| `tools/check_load.py` | the reconstructed load, day by day, against the inverter's hourly register |
+| `tools/check_export.py` | whether the plan's export is physically possible |
+| `tools/live_test.py` | the five live tests, against the inverter, with a restore after each |
+| `tools/history_report.py` | a look at a Supabase history before trusting it with anything |
+
+`tools/live_test.py` is the only one that writes to the inverter, and it does
+nothing without both a test number and `--yes`:
+
+```bash
+python3 tools/live_test.py --test 1     # shows the schedule, writes nothing
+python3 tools/live_test.py --test 1 --yes   # writes, then restores
+```
 
 ## Credits
 
