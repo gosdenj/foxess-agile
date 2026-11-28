@@ -6,8 +6,9 @@ solar production and household consumption.  This script does the reading and
 prints the result, so the history can be looked at before it is trusted with
 anything.
 
-The history is **optional**.  Without it the integration learns from the
-meter's own readings and everything else works the same way.
+The history is **optional**.  Without it the integration learns the
+house's level from the inverter's own register, and everything else works
+the same way.
 
     python3 tools/history_report.py \
         --url https://xxxx.supabase.co \

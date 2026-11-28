@@ -545,8 +545,8 @@ top, and the net depends on how much you shift and how much you export.
 key, so the integration can read it with the standard library — no extra
 dependency, no separate service. The history is an **optional** input: with a
 URL and a key configured, the integration seeds its model from the history and
-keeps a backtest; without one, it learns from the meter's own data as
-described in §4.6. Nothing about the plan depends on it, and nothing is
+keeps a backtest; without one, it learns the house's level from the
+inverter's own register, as described in §4.6. Nothing about the plan depends on it, and nothing is
 written to the database.
 
 ---

@@ -230,11 +230,11 @@ class FoxESSAgileConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_history(self, user_input: dict[str, Any] | None = None) -> Any:
         """Step four: the house's own history, if there is any.
 
-        This step is optional.  Left blank, the integration learns from the
-        meter's own readings and behaves exactly as it would have.  Filled
-        in, two years of the house's own production and consumption seed the
-        learned model with a seasonal load profile, and give the solar
-        forecast a per-month calibration to work to.
+        This step is optional.  Left blank, the integration learns the
+        house's level from the inverter's own register and behaves exactly as
+        it would have.  Filled in, two years of the house's own production
+        and consumption seed the learned model with a seasonal load level,
+        and give the solar forecast a per-month calibration to work to.
         """
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -304,8 +304,8 @@ class FoxESSAgileConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         "the key is the service role key, and the table "
                         "holds a timestamp with the production and the "
                         "consumption in kWh. Leave it blank to skip this "
-                        "step: the integration learns from the meter either "
-                        "way.",
+                        "step: the integration learns the house's level "
+                        "from the inverter either way.",
             },
         )
 

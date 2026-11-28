@@ -285,9 +285,9 @@ class History:
             return state
 
         if state.get("profile_seeded"):
-            # The shape has already been folded in, and the meter's readings
-            # have been keeping it up to date since.  Folding it in again
-            # would undo that, so only the level is refreshed.
+            # The shape has already been folded in, and the inverter's hourly
+            # register has been keeping it up to date since.  Folding it in
+            # again would undo that, so only the level is refreshed.
             return state
 
         observations = self.observations(rows, self.consumption_column, tz)
