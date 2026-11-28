@@ -12,18 +12,42 @@ the integration has been in a dry run for seven days.
 
 ## Installation
 
-1. In HACS, open the menu (⋮) and choose **Custom repositories**.
-2. Add `https://github.com/gosdenj/foxess-agile` with the category
+<!-- ha-marketplace:exclude-start -->
+
+Home Assistant 2026.11 and later has the **Marketplace** built in — it is
+HACS, brought into Home Assistant — and the repository is added from a link.
+On 2026.10 and earlier, HACS is a custom integration that has to be
+installed first.
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=gosdenj&repository=foxess-agile&category=integration)
+
+**Home Assistant 2026.11 or later**
+
+1. Go to **Settings → Marketplace → Add from link**.
+2. Enter `https://github.com/gosdenj/foxess-agile` and add it. The Marketplace
+   asks what the repository holds; choose **Integration**.
+3. Open the repository and choose **Install**. The setup opens straight away,
+   and there is nothing to restart.
+
+**Home Assistant 2026.10 or earlier**
+
+1. Install HACS from **Settings → Apps → Install app → Get HACS**.
+2. In HACS, open the menu (⋮) and choose **Custom repositories**.
+3. Add `https://github.com/gosdenj/foxess-agile` with the category
    **Integration**.
-3. Install **FoxESS Agile Scheduler**.
-4. Restart Home Assistant.
+4. Install **FoxESS Agile Scheduler**.
+5. Restart Home Assistant.
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Setup
 
-Settings → Devices & services → **Add integration** → **FoxESS Agile**. The
-setup is four steps, and each one checks what it is given against the live
-API before it moves on, so a key that is wrong is found here rather than three
-days later when the schedule does not appear.
+Settings → Devices & services → **Add integration** → **FoxESS Agile
+Scheduler**. On 2026.11 and later the Marketplace takes you straight there
+after the install; on older versions you add it yourself. The setup is four
+steps, and each one checks what it is given against the live API before it
+moves on, so a key that is wrong is found here rather than three days later
+when the schedule does not appear.
 
 1. **The inverter.** The FoxESS API key and the inverter's serial number. The
    key is in the FoxESS app, under **Account → API management**. Leave the
@@ -41,6 +65,10 @@ days later when the schedule does not appear.
 4. **The house's own history (optional).** The URL, key and table of a
    Supabase database holding two years of production and consumption. Leave
    them blank to skip it - see below for what it is for.
+
+An update still needs a restart, in the Marketplace as in HACS. Nothing is
+written to the inverter until the integration has been in a dry run for seven
+days, so a restart is never urgent.
 
 ## What it does
 

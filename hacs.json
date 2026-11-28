@@ -4,6 +4,5 @@
   "render_readme": true,
   "homeassistant": "2024.10.0",
   "zip_release": false,
-  "filename": "lovelace/foxess-agile-card.js",
   "hide_default_branch": false
 }

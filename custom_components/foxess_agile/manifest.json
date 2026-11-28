@@ -3,11 +3,12 @@
   "name": "FoxESS Agile Scheduler",
   "codeowners": ["@gosdenj"],
   "config_flow": true,
+  "categories": ["energy.solar_batteries", "energy.energy_prices"],
   "documentation": "https://github.com/gosdenj/foxess-agile",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/gosdenj/foxess-agile/issues",
   "loggers": ["custom_components.foxess_agile"],
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.3.0"
 }

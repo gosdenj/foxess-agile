@@ -555,9 +555,9 @@ written to the database.
 
 ### 4.1 Shape
 
-A **HACS custom integration** — `foxess_agile` — in a **public** repository,
-`github.com/gosdenj/foxess-agile`, installable from HACS with no container and
-no new stack.
+A **custom integration** — `foxess_agile` — in a **public** repository,
+`github.com/gosdenj/foxess-agile`, installable from the Marketplace with no
+container and no new stack.
 
 ```
 ┌──────────────────────────────────────────────────────────┐
@@ -588,8 +588,8 @@ no new stack.
 The FoxESS, Octopus and solar clients are **ported** from `foxess-dashboard`
 into `custom_components/foxess_agile/` (stdlib only, nothing to install), with
 the Agile tariff codes corrected for region H and the tariff resolved from the
-account rather than assumed. HACS copies `custom_components/` only, so the
-clients have to live inside it; the dashboard keeps its own copy.
+account rather than assumed. The Marketplace copies `custom_components/` only, so
+the clients have to live inside it; the dashboard keeps its own copy.
 
 ### 4.2 What the coordinator polls, and how often
 
@@ -1023,15 +1023,49 @@ never promotes itself silently.
 Services: `plan_now`, `apply_plan`, `pause`, `resume`, `restore_backup`,
 `set_mode`.
 
-### 4.11 The public repository, HACS and the setup interfaces
+### 4.11 The public repository, the Marketplace and the setup interfaces
 
-Because the repository is public and HACS-installable, everything a user
-needs has to be reachable through Home Assistant rather than through a config
-file.
+Because the repository is public and installable, everything a user needs has
+to be reachable through Home Assistant rather than through a config file.
+
+**Where it is installed from.** Home Assistant 2026.11 brought HACS into core
+as the **Marketplace** (HACS was donated to the Open Home Foundation, and
+`Settings → Marketplace` is now the way community integrations are installed).
+The catalogue is still `hacs/default`, the metadata is still `hacs.json`, and
+the HACS validation action still does the checking — so the repository needs
+no change to be installable. What changes is the *path* a user takes:
+
+| Home Assistant | Where the repository is added |
+|---|---|
+| 2026.11 and later | **Settings → Marketplace → Add from link**, then **Install**. The setup opens straight away; there is nothing to restart. |
+| 2026.10 and earlier | HACS as a custom integration: **⋮ → Custom repositories**, category **Integration**, then **Install** and a restart. |
+
+The README carries both, and the installation section is wrapped in
+`ha-marketplace:exclude-start` / `exclude-end` markers so the Marketplace's
+own page of the repository shows an install button rather than a set of
+instructions that are in its way. The markers are ignored by Home Assistant
+before 2026.12, which shows the whole README, so they are safe to add now.
+
+Two things the Marketplace checks that HACS did not, and that this repository
+had to answer for:
+
+- **Files in the right place.** The Marketplace installs the *first* folder
+  under `custom_components/` and nothing else, so the Lovelace card in
+  `lovelace/` is simply not installed as part of the integration. It is not
+  refused — it is ignored. See §4.12 for what that means for the card.
+- **A loadable manifest.** `manifest.json` needs a `domain` of lowercase
+  letters, numbers, underscores and hyphens — `foxess_agile` — and a `version`
+  the loader accepts.
+
+The Marketplace also checks a minimum Home Assistant version, read from
+`hacs.json`. Ours is `2024.10.0`, which is what the integration actually
+needs; the Marketplace is the newer thing, not the integration.
 
 **`manifest.json`** — `domain: foxess_agile`, `config_flow: true`,
 `requirements: []` (standard library only — nothing to pip-install at
-start-up), `iot_class: cloud_polling`, `issue_tracker` pointing at the repo.
+start-up), `iot_class: cloud_polling`, `issue_tracker` pointing at the repo,
+and `categories: ["energy.solar_batteries", "energy.energy_prices"]`, which
+is what the integration is for and where a person would look for it.
 
 **`config_flow.py`** — the setup, in three steps:
 
@@ -1064,14 +1098,43 @@ services, so a non-English install is not left with English labels.
 **The Lovelace card** — a JavaScript file in the repository, installed by
 copying it into `www/`, referenced from the README with the YAML snippet that
 adds it to a dashboard. The card reads the integration's entities and the
-plan, and needs no extra plumbing.
+plan, and needs no extra plumbing. §4.12 is about whether it should stay
+like that.
 
 **CI** — a GitHub Actions workflow that runs the tests on every push and runs
-the HACS validation action, so the repository cannot drift out of HACS shape
+the HACS validation action, so the repository cannot drift out of shape
 without the build going red.
 
-**`hacs.json`** — the HACS metadata, pointing at the Lovelace card and
-naming the integration.
+**`hacs.json`** — the metadata: the name, the minimum Home Assistant version,
+and that the content is not in the root of the repository.
+
+### 4.12 The card, and the catalogue
+
+Two questions the Marketplace raises that HACS did not.
+
+**Should the card have its own repository?** The Marketplace installs a
+dashboard card properly: it downloads the JavaScript file to
+`www/community/<repository name>/` and **adds it as a dashboard resource**
+itself, with a version in the URL so browsers pick up the new file. That is
+the whole of the card's installation, and the user adds
+`type: custom:foxess-agile-card` to a dashboard and nothing else.
+
+It only does that for a repository of the **dashboard** type, and a repository
+holds one item of one type — so the card and the integration cannot both be
+installed from one repository. Today the card is copied into `config/www/` by
+hand and registered in `configuration.yaml`, which works everywhere and on
+every version, and is the only manual step in the whole install.
+
+Splitting the card into its own repository would take that step away, at the
+price of a second repository to publish and a version to keep in step. It is
+a choice, not an obligation.
+
+**Should the integration be in the catalogue?** The catalogue is still
+`hacs/default`, and it is how an integration is found without a link. The
+review wants more than the HACS action does: a **brand icon**, the
+**hassfest** action passing as well, and a pull request against
+`hacs/default` — which the HACS team says takes **months** to review. The
+repository is not in the catalogue today, and is installed from a link.
 
 ---
 
@@ -1250,7 +1313,7 @@ what the surplus gate is for.
 
 | | |
 |---|---|
-| Interface | HACS custom integration, no container |
+| Interface | Custom integration, no container — the Marketplace from Home Assistant 2026.11, HACS before that |
 | Repository | `github.com/gosdenj/foxess-agile`, public |
 | Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
 | Reserve | **30 %** — confirmed, knowing it costs 72.5p a day against the inverter's own 10 % floor, and that it does *not* cost the evening peak |
