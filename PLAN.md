@@ -813,13 +813,33 @@ never promotes itself silently.
 - **The reserve is never negotiable.** `minSocOnGrid` is the reserve in every
   group. The planner cannot plan below it and the writer clamps it. An outage
   leaves the house 30 % of 11.52 kWh — about 3.5 kWh, some five hours at your
-  average load. **The cost, stated plainly:** your inverter's own floor is
-  10 %, about 1.15 kWh, and raising it to 30 % withholds about 2.3 kWh a day
-  from the peak shaving — at the measured margins, **49p to 60p a day, or
-  about £180 over a winter**. What it buys is 3.5 kWh of cover in an outage
-  instead of 1.15 kWh: five hours at your average load rather than one and a
-  half. The reserve is a setting, so it can be changed and measured — but
-  it is not changed without saying so.
+  average load. **The cost, measured:** your inverter's own floor is 10 %,
+  about 1.15 kWh, and raising it to 30 % withholds about 2.3 kWh a day from
+  the peak shaving. Run over 21 real November days with the house's own load
+  and the prices as Octopus published them, the reserve costs **72.5p a day**
+  — 240.8p a day at 10 %, 313.3p a day at 30 % — or about **£265 over a
+  winter**. What it buys is 3.5 kWh of cover in an outage instead of 1.15 kWh:
+  five hours at your average load rather than one and a half.
+
+  Two things that measurement settled, and that the earlier estimate had
+  wrong:
+
+  - **The reserve does not cost you the evening peak.** The planner buys at
+    02:00–05:00, where Flux pays 16.09p, and covers 16:00–19:00 — the
+    37.20p band — from the battery. The grid supplied nothing in the peak in
+    every reserve from 0 % to 40 %. The old worry, that a 30 % reserve leaves
+    the battery empty by 15:00 and misses the peak, was a fault in the model,
+    not a fact about the reserve.
+  - **The planner beats the house's own rule by a wide margin.** The rule you
+    have been running by hand — top up 10:00–12:00 to 50 %, 14:00–16:00 to
+    80 %, cover 16:00–19:00 — costs **433.7p a day** on the same data and the
+    same 10 % floor. The planner costs **240.8p**. The difference is 193p a
+    day: the rule buys at 26.65p in the middle of the day and never at
+    16.09p in the small hours, and it leaves the export peak money on the
+    table.
+
+  The reserve is a setting, so it can be changed and measured — but it is not
+  changed without saying so.
 
 - **The inverter's own `Backup` group is preserved.**
 - **Manual changes are noticed.** If someone edits the schedule in the FoxESS
@@ -1018,16 +1038,38 @@ sold as a matched pair so Octopus will not let you keep Flux import and add
 Agile Outgoing export. The software is tariff-agnostic either way, and it will
 measure the difference rather than assert it.
 
+**The meter arrangement, read from the account** (which settles the second
+question below on its own):
+
+| | Import | Export |
+|---|---|---|
+| MPAN | 2000014911734 | 2000060835810 |
+| Profile class | 1 — domestic unrestricted | 8 — the domestic export profile |
+| Meter | 21L3505523 | 21L3505523 |
+| Registers | one, the settlement register | one, the settlement register |
+| Tariff | `E-1R-FLUX-IMPORT-23-02-14-H` | `E-1R-FLUX-EXPORT-23-02-14-H` |
+
+One physical meter, two meter points, two separate agreements. Profile class
+8 is what *every* domestic export meter point is registered under — it is the
+non-half-hourly export profile, not a business profile. So:
+
+- The export side does **not** need re-profiling for a half-hourly export
+  tariff. Octopus's half-hourly tariffs are billed on the daily average for a
+  domestic customer, on both sides, so the profile class is not the obstacle.
+- The import side is profile class 1, which is the normal domestic meter and
+  the one every domestic Agile customer is on.
+- **The obstacle is the pairing, not the meter.** Octopus's own page says
+  "you can only pair Outgoing Octopus with certain import tariffs", and the
+  table of which is an image rather than text.
+
 **Worth asking Octopus**, which the API cannot answer:
 
 - Whether Flux import can be kept while moving to Agile Outgoing export. The
   published compatibility table says Flux is sold as a pair and "has its own
   export rates", so probably not — but it is one question, because Flux import
   is currently cheaper at every hour and Agile export is currently better at
-  every hour.
-- Whether the export MPAN and meter arrangement qualify for half-hourly export
-  settlement. You have a dual-register SMETS2 meter, which is what Agile
-  Outgoing needs.
+  every hour. The two meter points are separate agreements, so it is not
+  obviously impossible either.
 
 **Decisions taken, for the record:**
 

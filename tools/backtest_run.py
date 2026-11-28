@@ -59,6 +59,7 @@ import argparse
 import json
 import os
 import pathlib
+import statistics
 import sys
 import types
 import importlib.util
@@ -112,6 +113,10 @@ USER_AGENT = "foxess-agile/1.0 (python stdlib)"
 
 #: What a half hour of charging at the inverter's full power is worth.
 HALF_HOUR_KWH = INVERTER_KW * 0.5
+
+#: Below this much grid import in a half hour the battery and the sun were
+#: serving the house: 0.1 kW.
+NEAR_ZERO_KWH = 0.05
 
 
 def load(name: str):
@@ -406,8 +411,10 @@ def reconstruct_load(slots: list[dict], grid: list[float], day_load: float,
 
     The metered import is the grid's part of the load.  The battery's grid
     charging is taken back out of it, and what is left over - the load the
-    sun and the battery served at home - is spread evenly over the day, so
-    that the day's total is the inverter's own register of house consumption.
+    sun and the battery served at home - is put back in the half hours where
+    the grid import was negligible, because those are the half hours the
+    battery was serving the house in.  The day's total is then the inverter's
+    own register of house consumption for that day.
     """
     count = len(slots)
     if count == 0:
@@ -426,13 +433,21 @@ def reconstruct_load(slots: list[dict], grid: list[float], day_load: float,
         scale = min(1.0, grid_charge_total / total_excess)
 
     # The grid's part of the load, with the battery's charging taken out.
-    without = [max(0.0, value - excess[index] * scale)
-               for index, value in enumerate(grid)]
+    load = [max(0.0, value - excess[index] * scale)
+            for index, value in enumerate(grid)]
 
-    # What the sun and the battery served at home, spread evenly over the
-    # day, so that the day's total is the inverter's own register.
-    base = max(0.0, day_load - sum(without)) / count
-    return [value + base for value in without]
+    # What the sun and the battery served at home.
+    served = max(0.0, day_load - sum(load))
+    served_slots = [index for index, value in enumerate(grid)
+                    if value <= NEAR_ZERO_KWH]
+    if served_slots:
+        share = served / len(served_slots)
+        for index in served_slots:
+            load[index] += share
+    elif count:
+        share = served / count
+        load = [value + share for value in load]
+    return load
 
 
 def slot_of_day(slot: dict) -> int:
@@ -443,12 +458,11 @@ def slot_of_day(slot: dict) -> int:
     return start.hour * 2 + (1 if start.minute >= 30 else 0)
 
 
-def build_days(tariffs, solar, days: list[str], import_series: list[dict],
-               export_series: list[dict], grid_readings: dict, export_readings: dict,
-               registers: dict, poa: dict, occupancy: dict[int, float],
-               tz) -> dict[str, list[dict]]:
+def build_days(tariffs, days: list[str], import_series: list[dict],
+               export_series: list[dict], grid_readings: dict, registers: dict,
+               poa: dict, occupancy: dict[int, float], tz) -> dict[str, dict]:
     """The day's slots, load and sun, for every day of the period."""
-    out: dict[str, list[dict]] = {}
+    out: dict[str, dict] = {}
     for day in days:
         row = registers.get(day) or {}
         slots = day_slots(tariffs,
@@ -480,12 +494,12 @@ def build_days(tariffs, solar, days: list[str], import_series: list[dict],
         day_charge = float(row.get("charge", 0.0))
         load = reconstruct_load(slots, grid, day_load, pv_total, day_charge,
                                 occupancy)
-        out[day] = [{
+        out[day] = {
             "day": day,
             "slots": slots,
             "load": load,
             "pv": pv,
-        }]
+        }
     return out
 
 
@@ -599,10 +613,9 @@ def main() -> int:
     if args.days:
         days = days[-args.days:]
     print(f"Building {len(days)} days ...")
-    built = build_days(tariffs, solar, days,
+    built = build_days(tariffs, days,
                        rates["Agile"]["import"], rates["Agile"]["export"],
-                       grid_readings, export_readings, registers, poa,
-                       occupancy, tz)
+                       grid_readings, registers, poa, occupancy, tz)
 
     # -- the run ----------------------------------------------------------
     by_tariff: dict[str, list[dict]] = {}
@@ -644,17 +657,46 @@ def main() -> int:
 
     # -- the forecast error ----------------------------------------------
     print("\nHow much of the saving survives a bad forecast")
-    print("(the sun the planner is given is scaled by the error)")
+    print("(the planner is given a wrong forecast; the plan is then played")
+    print(" out against what actually happened)")
     for name in TARIFFS:
         print(f"\n{name}")
-        print(f"  {'PV error':>10} {'saving/day':>12} {'survives':>10}")
+        print(f"  {'PV error':>10} {'saving/day':>12} {'survives':>10} "
+              f"{'planned/day':>12}")
         base = comparison[name]["saving_p_per_day"]
+        base_planned = comparison[name]["planned_p"] / len(by_tariff[name])
+        for error in PV_ERRORS:
+            result = forecast_error_run(by_tariff[name], CAPACITY_KWH,
+                                        SETTINGS, pv_error=error)
+            per_day = result["saving_p_per_day"]
+            share = (per_day / base * 100.0) if base else 0.0
+            print(f"  {error * 100:>9.0f}% {per_day:>11.2f}p {share:>9.0f}% "
+                  f"{result['planned_p_per_day']:>11.2f}p")
+        print(f"  (the planned cost with a perfect forecast was "
+              f"{base_planned:.2f}p a day)")
+
+    print("\nWhere the money goes in the plan")
+    for name in TARIFFS:
+        result = forecast_error_run(by_tariff[name], CAPACITY_KWH, SETTINGS)
+        print(f"\n{name}")
+        print(f"  the house bought {money(result['import_cost_p'])} of "
+              f"energy and was paid {money(result['export_revenue_p'])} for "
+              f"{result['to_grid_kwh']:.0f} kWh it sent to the grid")
+        print(f"  net {money(result['planned_p'])} over "
+              f"{len(by_tariff[name])} days")
+
+    print("\nWhat the shipped backtester's own forecast-error knob does")
+    print("(it scales the sun and the load it is given, and uses the scaled")
+    print(" figures for the baseline as well, so it measures a different")
+    print(" world rather than a wrong forecast)")
+    for name in TARIFFS:
+        print(f"\n{name}")
+        print(f"  {'PV error':>10} {'saving/day':>12}")
         for error in PV_ERRORS:
             result = backtest.run(by_tariff[name], CAPACITY_KWH, SETTINGS,
                                    pv_error=error)
-            per_day = result["saving_p_per_day"]
-            share = (per_day / base * 100.0) if base else 0.0
-            print(f"  {error * 100:>9.0f}% {per_day:>11.2f}p {share:>9.0f}%")
+            print(f"  {error * 100:>9.0f}% "
+                  f"{result['saving_p_per_day']:>11.2f}p")
 
     # -- the load reconstruction ------------------------------------------
     print("\nHow good the load reconstruction is")
@@ -671,9 +713,143 @@ def main() -> int:
     else:
         print("  no hourly registers to check against")
 
+    # -- the data itself --------------------------------------------------
+    print("\nHow well the sources agree with each other")
+    checks = check_data(built, registers, grid_readings, export_readings,
+                        hourly, tz)
+    for line in checks:
+        print(f"  {line}")
+
     print("\nStanding charges are not in these figures: the backtester "
           "leaves them\nout, because they are the same either way.")
     return 0
+
+
+def check_data(built: dict, registers: dict, grid_readings: dict,
+               export_readings: dict, hourly: dict, tz) -> list[str]:
+    """How well the meter and the inverter's registers agree.
+
+    The meter's readings and the inverter's registers are two independent
+    measurements of the same house, so the difference between them is the
+    size of the uncertainty in the reconstruction.
+    """
+    out: list[str] = []
+    import_gap: list[float] = []
+    export_gap: list[float] = []
+    register_gap: list[float] = []
+    for day, row in (built or {}).items():
+        moments = [slot["start"].astimezone(timezone.utc)
+                   for slot in row.get("slots") or []]
+        metered = sum(float(grid_readings.get(moment, 0.0))
+                      for moment in moments)
+        metered_export = sum(float(export_readings.get(moment, 0.0))
+                             for moment in moments)
+        register = registers.get(day) or {}
+        if register.get("grid") is not None:
+            import_gap.append(metered - float(register["grid"]))
+        if register.get("feedin") is not None:
+            export_gap.append(metered_export - float(register["feedin"]))
+        hourly_row = (hourly or {}).get(day)
+        if hourly_row:
+            values = [value for value in (hourly_row.get("loads") or [])
+                      if isinstance(value, (int, float))]
+            if values and register.get("loads") is not None:
+                register_gap.append(float(register["loads"]) - sum(values))
+    if import_gap:
+        out.append(f"metered import against the inverter's register: "
+                   f"{statistics.mean(import_gap):+.2f} kWh a day on average, "
+                   f"worst {max(import_gap, key=abs):+.2f} kWh")
+    if export_gap:
+        out.append(f"metered export against the inverter's register: "
+                   f"{statistics.mean(export_gap):+.2f} kWh a day on average, "
+                   f"worst {max(export_gap, key=abs):+.2f} kWh")
+    if register_gap:
+        out.append(f"the inverter's daily and hourly registers of house "
+                   f"consumption differ by "
+                   f"{statistics.mean(register_gap):+.2f} kWh a day on average")
+    return out
+
+
+def forecast_error_run(days: list[dict], capacity_kwh: float,
+                       settings: dict, pv_error: float = 0.0,
+                       load_error: float = 0.0) -> dict:
+    """The backtest with a wrong forecast, and the plan played out for real.
+
+    The shipped backtester scales the sun and the load it is given, and then
+    uses the scaled figures both for the plan and for the baseline.  That is
+    a different world rather than a wrong forecast: the planner is handed a
+    perfect forecast of it, and the saving it reports goes *up* when the sun
+    is scaled up.  So the forecast error is applied here where it belongs -
+    the planner is given a wrong forecast, and the plan it makes is then
+    played out against what actually happened, with the shipped planner's own
+    step function and the shipped baseline.
+
+    With no error this is the shipped backtest exactly.
+    """
+    planner = load("planner")
+    backtest = load("backtest")
+    params = {
+        "capacity": max(0.1, float(capacity_kwh)),
+        "reserve_soc": float(settings.get("reserve_soc", 30)),
+        "max_soc": float(settings.get("max_soc", 95)),
+        "inverter_kw": float(settings.get("inverter_kw", 5.0)),
+        "degradation_p": float(settings.get("degradation_p", 1.0)),
+    }
+    soc = capacity_kwh * params["reserve_soc"] / 100.0
+    total_baseline = 0.0
+    total_planned = 0.0
+    import_cost = 0.0
+    export_revenue = 0.0
+    to_grid = 0.0
+    for day in days or []:
+        slots = day.get("slots") or []
+        truth_load = day.get("load") or []
+        truth_pv = day.get("pv") or []
+        forecast_load = [max(0.0, value * (1.0 + load_error))
+                         for value in truth_load]
+        forecast_pv = [max(0.0, value * (1.0 + pv_error))
+                       for value in truth_pv]
+        result = planner.plan(slots, forecast_load, forecast_pv, soc,
+                               capacity_kwh, settings)
+
+        # Play the plan out against what actually happened.
+        battery = soc
+        cost = 0.0
+        for position, slot in enumerate(slots):
+            planned = (result.get("slots") or [])[position] \
+                if position < len(result.get("slots") or []) else {}
+            action = {"mode": planned.get("mode"), "kw": planned.get("kw", 0.0)}
+            used = truth_load[position] if position < len(truth_load) else 0.0
+            made = truth_pv[position] if position < len(truth_pv) else 0.0
+            flows = planner.step(battery, used, made, action, params)
+            if flows is None:
+                flows = {"battery": battery, "import": used, "export": 0.0,
+                         "to_grid": 0.0, "charged": 0.0}
+            price_in = float(slot.get("import_p") or 0.0)
+            price_out = float(slot.get("export_p") or 0.0)
+            import_cost += price_in * flows["import"]
+            export_revenue += price_out * flows["export"]
+            to_grid += flows.get("to_grid", 0.0)
+            cost += (price_in * flows["import"]
+                     - price_out * flows["export"]
+                     + params["degradation_p"] * flows["charged"])
+            battery = flows["battery"]
+        total_baseline += backtest.baseline_p(slots, truth_load, truth_pv)
+        total_planned += cost
+        soc = battery
+    saving = total_baseline - total_planned
+    return {
+        "baseline_p": round(total_baseline, 2),
+        "planned_p": round(total_planned, 2),
+        "planned_p_per_day": round(total_planned / len(days), 2) if days else 0.0,
+        "saving_p": round(saving, 2),
+        "saving_p_per_day": round(saving / len(days), 2) if days else 0.0,
+        "import_cost_p": round(import_cost, 2),
+        "export_revenue_p": round(export_revenue, 2),
+        "to_grid_kwh": round(to_grid, 2),
+        "pv_error": pv_error,
+        "load_error": load_error,
+    }
 
 
 def check_load(built: dict, hourly: dict, grid_readings: dict,
@@ -694,7 +870,7 @@ def check_load(built: dict, hourly: dict, grid_readings: dict,
         built_day = built.get(day)
         if not built_day:
             continue
-        load = built_day[0]["load"]
+        load = built_day["load"]
         pairs = []
         for hour, value in enumerate(values):
             if not isinstance(value, (int, float)):

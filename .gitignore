@@ -16,3 +16,6 @@ secrets.yaml
 
 # OS
 .DS_Store
+
+# The output of the local tools - a run's numbers, not the tool
+tools/*.out
