@@ -120,9 +120,15 @@ one of them is an ordinary sensor, so they can go into any other card:
 a glance tile, a history graph, a template sensor, an automation.
 
 **The services** are available to automations as well.  `foxess_agile.plan_now`,
-`foxess_agile.apply_plan` and `foxess_agile.set_mode` (with `mode` set to
-`suggest`, `dry_run` or `auto`) are all callable from an automation, and the
-switch and the buttons in the integration's own panel do the same thing.
+`foxess_agile.apply_plan`, `foxess_agile.set_mode` (with `mode` set to
+`suggest`, `dry_run` or `auto`) and `foxess_agile.restore_backup` are all
+callable from an automation.
+
+**The device panel.** The integration's own entry in Home Assistant's device
+page carries an **Automatic mode** switch and three buttons: **Plan now**,
+**Apply plan** and **Restore backup**.  The last one puts back the schedule
+that was on the inverter before the last write, which is the way out if a
+write ever goes wrong.
 
 ## What changes over the first week
 
