@@ -194,9 +194,11 @@ environment. Nothing is printed that would identify the account, and nothing
 is ever written to the inverter: the backtest reads the device and reads
 Octopus, and stops there.
 
-Two more tools sit beside it:
+Three more tools sit beside it:
 
 - `tools/reserve_compare.py` - what the reserve costs, and what the house's
   own rule costs, over the same kind of days.
 - `tools/check_load.py` - the load reconstruction, day by day, against the
   inverter's own hourly register.
+- `tools/check_load_model.py` - which source of truth makes the forecast
+  closest to the house, and what the wrong one costs the plan.

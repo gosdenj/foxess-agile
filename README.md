@@ -142,6 +142,12 @@ A forecast that is a third wrong still keeps 96 % of the saving, because the
 trade the plan makes is a trade the *prices* make, and the prices are known
 exactly.
 
+Flux it is, then, on both sides. Octopus sells Flux as a pair and will not
+split it, so the export side stays on Flux's own export rates rather than
+Agile Outgoing's. The integration is not told any of this: it reads the
+tariff codes off the account and prices whichever it finds, so it follows the
+account if the account ever moves.
+
 ## The Lovelace card
 
 The card is a single JavaScript file with no build step and no dependencies.

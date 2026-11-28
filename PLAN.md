@@ -1187,11 +1187,25 @@ overnight and sells in the evening makes about 11p a kWh net. Agile's export
 tracks the wholesale market and is usually below its own import rate at the
 same hour, so the same trade does not pay there.
 
-**So: stay on Flux.** The one thing that could change the answer is being
-able to keep Flux import *and* move the export side to Agile Outgoing, which
-would take the best of the two - Flux's cheap band and peak against Agile's
-export rates. The software is tariff-agnostic and will measure it either way;
-the question is for Octopus.
+**So: stay on Flux.** The one thing that could have changed the answer was
+being able to keep Flux import *and* move the export side to Agile Outgoing,
+which would have taken the best of the two — Flux's cheap band and peak
+against Agile's export rates.
+
+**Octopus will not split Flux.** Asked, the answer is no: Flux is sold as a
+pair, and the export side cannot be moved to Agile Outgoing while the import
+side stays on Flux. That closes the question, and it closes it in the
+direction the backtest had already pointed. Flux it is, on both sides, and
+the pairing that would have been better is not available.
+
+Nothing in the software changes. The integration reads the tariff codes off
+the account and prices whichever it finds, so it is on Flux because the
+account is on Flux — and if the account ever moves, the plan follows without
+being told. What is on the account today, read from it:
+
+```
+import: E-1R-FLUX-IMPORT-23-02-14-H     export: E-1R-FLUX-EXPORT-23-02-14-H
+```
 
 **The meter arrangement, read from the account** (which settles the second
 question below on its own):
@@ -1213,18 +1227,24 @@ non-half-hourly export profile, not a business profile. So:
   domestic customer, on both sides, so the profile class is not the obstacle.
 - The import side is profile class 1, which is the normal domestic meter and
   the one every domestic Agile customer is on.
-- **The obstacle is the pairing, not the meter.** Octopus's own page says
+- **The obstacle was the pairing, not the meter.** Octopus's own page says
   "you can only pair Outgoing Octopus with certain import tariffs", and the
-  table of which is an image rather than text.
+  table of which is an image rather than text. Octopus has since confirmed
+  that Flux is not split.
 
-**Worth asking Octopus**, which the API cannot answer:
+**The bands the planner works to**, read from the live rates on 28 November
+2026 — both sides banded, and the export peak is three times the overnight
+export rate:
 
-- Whether Flux import can be kept while moving to Agile Outgoing export. The
-  published compatibility table says Flux is sold as a pair and "has its own
-  export rates", so probably not — but it is one question, because Flux import
-  is currently cheaper at every hour and Agile export is currently better at
-  every hour. The two meter points are separate agreements, so it is not
-  obviously impossible either.
+| | 05:00–16:00 | 16:00–19:00 | 19:00–02:00 | 02:00–05:00 |
+|---|---:|---:|---:|---:|
+| Import | 26.6452p | 37.2027p | 26.6452p | 16.0877p |
+| Export | 11.0603p | **30.1643p** | 11.0603p | 4.6956p |
+
+The export peak is worth more than the import at the same hour, so a kWh of
+battery energy is worth more sold at 16:00 than it is worth kept for the
+house — and the plan's job is to work out how much of it there is, which is
+what the surplus gate is for.
 
 **Decisions taken, for the record:**
 
@@ -1234,7 +1254,7 @@ non-half-hourly export profile, not a business profile. So:
 | Repository | `github.com/gosdenj/foxess-agile`, public |
 | Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
 | Reserve | **30 %** — confirmed, knowing it costs 72.5p a day against the inverter's own 10 % floor, and that it does *not* cost the evening peak |
-| Tariff | **Flux** — confirmed; the backtest puts it £234 the better choice over 210 days. Worth asking Octopus whether Flux import can be paired with Agile Outgoing export, which would be better still |
+| Tariff | **Flux, on both sides** — confirmed; the backtest puts it £234 the better choice over 210 days, and Octopus has confirmed that Flux cannot be split, so the export side stays on Flux's own export rates |
 | Licence | **MIT** — confirmed |
 | The five live tests | **deferred**; written and ready in `tools/live_test.py`, and the integration stays read-only until they are run |
 | The house's own history | optional; the setup step and the seeding are in place, and it needs the URL, key, table and column names |
