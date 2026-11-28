@@ -58,16 +58,28 @@ def load(name: str):
     return module
 
 
-def monthly_totals(daily: dict[str, float]) -> list[tuple[str, float, int]]:
+def monthly_totals(daily: dict[str, float]) -> dict[str, tuple[float, int]]:
     """The total of each month, with the number of days that had a reading."""
     months: dict[str, list[float]] = {}
     for day, value in (daily or {}).items():
         months.setdefault(day[:7], []).append(float(value))
-    out = []
-    for month in sorted(months):
-        values = months[month]
-        out.append((month, sum(values), len(values)))
-    return out
+    return {month: (sum(values), len(values))
+            for month, values in sorted(months.items())}
+
+
+def weekday_means(daily: dict[str, float]) -> list[tuple[int, float, int]]:
+    """The average use on each day of the week, Monday first."""
+    totals: dict[int, float] = {}
+    counts: dict[int, int] = {}
+    for day, value in (daily or {}).items():
+        try:
+            weekday = date.fromisoformat(day).weekday()
+        except ValueError:
+            continue
+        totals[weekday] = totals.get(weekday, 0.0) + float(value)
+        counts[weekday] = counts.get(weekday, 0) + 1
+    return [(weekday, totals[weekday] / counts[weekday], counts[weekday])
+            for weekday in sorted(totals) if counts.get(weekday)]
 
 
 def main() -> int:
@@ -115,15 +127,27 @@ def main() -> int:
         return 0
 
     print(f"{len(rows)} rows.")
-    consumption = reader.daily(rows, reader.consumption_column)
-    production = reader.daily(rows, reader.production_column)
+    granularity = reader.granularity(rows, tz)
+    print(f"Each row is {'a day' if granularity == 'day' else 'a half hour'}.")
 
+    # The rows are stamped at local midnight, so they are read in local time:
+    # a row stamped 23:00 UTC is the day the house actually used the energy.
+    consumption = reader.daily(rows, reader.consumption_column, tz)
+    production = reader.daily(rows, reader.production_column, tz)
+
+    used_by_month = monthly_totals(consumption)
+    made_by_month = monthly_totals(production)
+    months = sorted(set(used_by_month) | set(made_by_month))
     print("\nMonthly totals")
-    print(f"{'month':<9} {'used (kWh)':>12} {'made (kWh)':>12} {'days':>6}")
-    made = monthly_totals(production)
-    for (month, total, days), (_, made_total, _) in zip(
-            monthly_totals(consumption), made):
-        print(f"{month:<9} {total:>12.1f} {made_total:>12.1f} {days:>6}")
+    print(f"{'month':<9} {'days':>5} {'used (kWh)':>12} {'a day':>8} "
+          f"{'made (kWh)':>12} {'a day':>8}")
+    for month in months:
+        used_total, used_days = used_by_month.get(month, (0.0, 0))
+        made_total, made_days = made_by_month.get(month, (0.0, 0))
+        used_avg = used_total / used_days if used_days else 0.0
+        made_avg = made_total / made_days if made_days else 0.0
+        print(f"{month:<9} {used_days:>5} {used_total:>12.1f} {used_avg:>8.1f} "
+              f"{made_total:>12.1f} {made_avg:>8.1f}")
 
     used_total = sum(consumption.values())
     made_total = sum(production.values())
@@ -132,21 +156,36 @@ def main() -> int:
           f"({used_total / days:.1f} a day), {made_total:.0f} kWh made "
           f"({made_total / days:.1f} a day).")
 
-    observations = reader.observations(rows, reader.consumption_column, tz)
-    profile: dict[int, float] = {}
-    counts: dict[int, int] = {}
-    for observation in observations:
-        slot = observation["slot"]
-        profile[slot] = profile.get(slot, 0.0) + observation["kwh"]
-        counts[slot] = counts.get(slot, 0) + 1
-    if profile:
-        means = {slot: profile[slot] / counts[slot] for slot in profile}
-        busiest = sorted(means, key=lambda slot: -means[slot])[:5]
-        print("\nThe five busiest half hours, on average")
-        for slot in busiest:
-            hour = slot // 2
-            minute = "00" if slot % 2 == 0 else "30"
-            print(f"  {hour:02d}:{minute}  {means[slot]:.3f} kWh")
+    # A table of daily totals says what the house uses on an ordinary
+    # Tuesday; it does not say what happens at half past six in the evening.
+    # Only a table of half-hourly readings says that, and pretending
+    # otherwise would put every day's whole total into the midnight slot.
+    if granularity == "day":
+        print("\nThe use on each day of the week, on average")
+        for weekday, mean, count in weekday_means(consumption):
+            name = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                    "Saturday", "Sunday")[weekday]
+            print(f"  {name:<9} {mean:>6.2f} kWh  ({count} days)")
+        busiest = sorted(consumption.items(), key=lambda item: -item[1])[:5]
+        print("\nThe five biggest days")
+        for day, value in busiest:
+            print(f"  {day}  {value:.2f} kWh")
+    else:
+        observations = reader.observations(rows, reader.consumption_column, tz)
+        profile: dict[int, float] = {}
+        counts: dict[int, int] = {}
+        for observation in observations:
+            slot = observation["slot"]
+            profile[slot] = profile.get(slot, 0.0) + observation["kwh"]
+            counts[slot] = counts.get(slot, 0) + 1
+        if profile:
+            means = {slot: profile[slot] / counts[slot] for slot in profile}
+            busiest = sorted(means, key=lambda slot: -means[slot])[:5]
+            print("\nThe five busiest half hours, on average")
+            for slot in busiest:
+                hour = slot // 2
+                minute = "00" if slot % 2 == 0 else "30"
+                print(f"  {hour:02d}:{minute}  {means[slot]:.3f} kWh")
     return 0
 
 
