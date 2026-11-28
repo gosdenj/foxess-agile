@@ -178,6 +178,10 @@ account if the account ever moves.
 
 ## The Lovelace card
 
+[Here is what it looks like](docs/MOCKUPS.md), drawn from the real card and
+the real data - the dark theme, the light theme, a half-hourly tariff and a
+fresh install.
+
 The card is a single JavaScript file with no build step and no dependencies.
 Copy it into `config/www/`:
 
@@ -273,11 +277,18 @@ the tests, and nothing to install for Home Assistant either.
 ```bash
 python3 -m unittest discover -s tests    # the Python tests
 node tests/card-smoke-test.js            # the card, against a stub DOM
+python3 tools/check_names.py             # names that are used but never bound
 ```
 
 The tests deliberately avoid the network: no test calls Octopus, FoxESS or
 Open-Meteo. The ones that need Home Assistant run against a small stub of it
 in `tests/ha_stub`.
+
+`tools/check_names.py` is the linter this repository does without one. Python
+finds a missing name when it is used, not when the module is loaded, so a
+module can be shipped with a name that is simply not there - and two of them
+were, in the coordinator, for a while. It walks the syntax tree and reports
+every name a module reads but never binds.
 
 The tools in `tools/` do talk to the network, and they are the ones that
 produce the numbers in `docs/BACKTEST.md`:
@@ -291,6 +302,7 @@ produce the numbers in `docs/BACKTEST.md`:
 | `tools/check_export.py` | whether the plan's export is physically possible |
 | `tools/live_test.py` | the five live tests, against the inverter, with a restore after each |
 | `tools/history_report.py` | a look at a Supabase history before trusting it with anything |
+| `tools/mockup.py` | the pictures in `docs/MOCKUPS.md`, from the real card and the real data |
 
 `tools/live_test.py` is the only one that writes to the inverter, and it does
 nothing without both a test number and `--yes`:

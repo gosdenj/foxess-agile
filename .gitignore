@@ -22,3 +22,8 @@ tools/*.out
 
 # A copy of the inverter's own schedule, taken before the live tests write
 tools/live_test_backup.json
+
+# The mockup pages and the states behind them - both are made again by
+# tools/mockup.py.  The pictures are kept; the pages are not.
+docs/mockups/*.html
+docs/mockups/states-*.json

@@ -1143,6 +1143,58 @@ link reaches everybody who follows it. The two prerequisites — the brand icon
 and hassfest — are known and cheap, and can be done when the catalogue is
 wanted.
 
+### 4.13 The mockups, and three defects they found
+
+The card had never been drawn. It had a smoke test, and the smoke test checks
+the card's **logic** — that it reads the right entities, escapes what it is
+given, and calls the right services — but a stub DOM has no CSS engine, so
+nothing in it could say whether the card *looked* right.
+
+So the card is now drawn for real. `tools/mockup.py` runs the integration's own
+coordinator against the live inverter and the live Octopus account in
+**dry-run** mode, puts the coordinator's data through the integration's own
+sensors exactly as Home Assistant does, loads the card's own JavaScript into
+a page that looks like Home Assistant, and draws it with a headless browser.
+The pictures are in `docs/MOCKUPS.md`.
+
+Three defects came out of it, and the first two would have made the
+integration unusable on the house:
+
+**`PV_REPORT_INTERVAL` and `HISTORY_DAYS` were never imported.** They are
+defined in `const.py` and used in `coordinator.py`, but the `from .const
+import (...)` list did not include them. Python does not look a name up when
+a module is loaded — it looks it up when the name is *used* — so the
+coordinator imported perfectly and passed every test. The first poll reached
+the name only on its second half (`self._pv_report_at is None or ...`
+short-circuits on the first cycle), and the first poll was fine. **Every
+poll after that failed**, with `name 'PV_REPORT_INTERVAL' is not defined`,
+and the cycle's blanket `except` turned that into `state: error` and an
+empty plan. `HISTORY_DAYS` was the same mistake, and it is only reached when
+a history is configured — which this house has.
+
+**`PV_REPORT_INTERVAL` is in seconds and was compared with a `timedelta`.**
+`now - self._pv_report_at > PV_REPORT_INTERVAL` raised `TypeError: '>' not
+supported between instances of 'datetime.timedelta' and 'int'` on the second
+poll. The constant is a number of seconds, like the other cadences in
+`const.py`, so the comparison has to build the `timedelta` itself.
+
+**The card's stylesheet used `:host`.** The card has no shadow root — it
+sets its own `innerHTML` — so a `:host` rule matches nothing at all, and
+every colour the card defined was undefined. The bars had no colour, the
+battery bar had no fill, the buttons had no border and the mode chip had no
+background. The card looked as though it had been drawn but not filled in.
+The colours are now set on the element itself.
+
+Two more were found by looking at the pictures rather than the code: the
+marker that says "this half hour is running now" was drawn over the time
+label and struck through it, and on a half-hourly tariff the row of prices
+under the bars overlapped into a smear.
+
+**The repository has no linter**, so `tools/check_names.py` is one: it walks
+the syntax tree and reports every name a module reads but never binds. It
+found the two missing imports, and `tests/test_names.py` runs it over the
+integration so they cannot come back.
+
 ---
 
 ## 5. Build order
@@ -1362,7 +1414,14 @@ foxess-agile/
 │   ├── services.yaml
 │   ├── strings.json translations/en.json
 ├── lovelace/foxess-agile-card.js
+├── docs/
+│   ├── BACKTEST.md        the backtest, and what it says
+│   └── MOCKUPS.md         what the card looks like, drawn from the real thing
+│   └── mockups/*.png      the pictures themselves
 ├── tests/
+├── tools/
+│   ├── check_names.py     names that are used but never bound
+│   └── mockup.py          the pictures, from the real card and the real data
 ├── hacs.json
 ├── .github/workflows/ci.yml
 ├── PLAN.md  NOTES.md  README.md
