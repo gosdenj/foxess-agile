@@ -119,25 +119,17 @@ def step(b_in: float, load: float, pv: float, action: dict[str, Any],
         grid_charge = min(kw * HALF_HOUR, room)
         battery += eta_c * grid_charge
 
-    # The battery serves the house, and it serves it down to the floor.
-    # Below the floor the inverter stops discharging - that is what
-    # ``minSocOnGrid`` means - and the grid takes over the house instead.
+    # The battery serves the house, but it does not go below the floor to do
+    # it.  That is what ``minSocOnGrid`` means to the inverter, and the
+    # writer puts the reserve there, so the plan and the device have to agree:
+    # below the floor the inverter stops discharging and the grid takes the
+    # house over.
     #
-    # This has to be modelled here as well as in the program over the states
-    # of charge, because the two have to agree: when the program thought the
-    # battery stopped at the floor and the plan let it serve the house all
-    # the way down, the program was working from a state of charge the
-    # battery was never going to be in, and it sold energy it should have
-    # kept.
-    #
-    # A battery that is *already* below the floor - because it was left
-    # there, or because the inverter's own floor is lower - serves what it
-    # has, because it cannot un-cross the floor and a battery that stops
-    # with the house in the dark helps nobody.
-    if battery >= floor:
-        usable = battery - floor
-    else:
-        usable = battery
+    # The floor is absolute.  A battery that is *already* below it - because
+    # it was left there - cannot serve the house either, and pretending
+    # otherwise would let the plan quietly drain the reserve it was told to
+    # keep.  It still charges: the sun and the grid can always put energy in.
+    usable = max(0.0, battery - floor)
     to_load = min(usable, max(0.0, load))
     battery -= to_load
     load_left = max(0.0, load) - to_load
@@ -177,16 +169,15 @@ def _soc_levels(params: dict[str, Any]) -> tuple[list[float], float]:
     """The state of charge levels the program works on, in kWh.
 
     The levels run from empty to the ceiling, **not** from the reserve to
-    the ceiling.  The battery serves the house whatever the reserve says, so
-    a plan that spends the energy on the house leaves the battery below the
-    reserve - and if the program had no states down there it would clamp
-    them away, quietly inventing energy that is not there.  With the levels
-    clamped, the program believed it had more energy than it did and sold
-    some of it.
+    the ceiling.  The battery stops serving the house at the reserve, so a
+    plan that spends the energy on the house leaves the battery below it -
+    and if the program had no states down there it would clamp them away,
+    quietly inventing energy that is not there.  With the levels clamped,
+    the program believed it had more energy than it did and sold some of it.
 
-    The reserve is still a floor on **discharging**: the program never asks
-    for energy to be pushed into the grid from below the reserve.  That is
-    enforced in :func:`step`.
+    The reserve is still never crossed to put energy into the grid, and it
+    is never crossed to serve the house either.  Both are enforced in
+    :func:`step`.
     """
     capacity = params["capacity"]
     low = 0.0

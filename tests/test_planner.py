@@ -189,18 +189,35 @@ class PlannerTest(unittest.TestCase):
 
         ``minSocOnGrid`` is what the inverter keeps back for a power cut, so
         a battery sitting on the reserve does not discharge at all: the grid
-        covers the house.  A battery that is *already* below the reserve
-        serves what it has, because it cannot un-cross the floor.
+        covers the house.  A battery that is *already* below the reserve does
+        not discharge either - the floor is absolute, and letting a battery
+        that is under it keep serving the house would quietly spend the very
+        reserve the plan was told to keep.
         """
         # On the reserve: the grid covers the whole load.
         on_reserve = plan([slot(0, 30, 30)], load=[1.0], soc=3.0)["slots"][0]
         self.assertAlmostEqual(on_reserve["import_kwh"], 1.0, places=3)
         self.assertAlmostEqual(on_reserve["soc_end"], 30.0, places=1)
 
-        # Below the reserve: the battery serves what it has.
+        # Below the reserve: the grid covers it too, and the battery is left
+        # where it was.
         below = plan([slot(0, 30, 30)], load=[1.0], soc=2.5)["slots"][0]
-        self.assertAlmostEqual(below["import_kwh"], 0.0, places=3)
-        self.assertAlmostEqual(below["soc_end"], 15.0, places=1)
+        self.assertAlmostEqual(below["import_kwh"], 1.0, places=3)
+        self.assertAlmostEqual(below["soc_end"], 25.0, places=1)
+
+    def test_the_reserve_holds_over_a_whole_day(self):
+        """No slot of a day's plan ends below the reserve.
+
+        The floor is enforced in the physics, so a plan cannot spend it a
+        slot at a time - not by exporting, and not by serving the house.
+        """
+        slots = [slot(index, 30, 30) for index in range(4)]
+        result = plan(slots, load=[1.0, 1.0, 1.0, 1.0], soc=4.0)
+        for planned in result["slots"]:
+            self.assertGreaterEqual(planned["soc_end"],
+                                    SETTINGS["reserve_soc"] - 0.05)
+        self.assertAlmostEqual(result["end_soc"], SETTINGS["reserve_soc"],
+                               places=1)
 
     def test_the_same_inputs_give_the_same_plan(self):
         """The planner is deterministic: the same input, the same plan."""
