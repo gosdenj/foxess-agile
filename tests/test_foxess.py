@@ -117,5 +117,44 @@ class DailyPvTest(unittest.TestCase):
         self.assertEqual(history, {"2026-11-01": 1.0, "2026-11-02": 2.0})
 
 
+class HourlyReportTest(unittest.TestCase):
+    """The day's hourly report, for any of the device's variables."""
+
+    def test_several_variables_come_back_in_one_report(self):
+        """The load and the yield are asked for together, not one at a time."""
+        device = StubFoxESS({
+            "/op/v0/device/report/query": [
+                {"variable": foxess.PV_TOTAL_VARIABLE, "values": [1.0, 2.0]},
+                {"variable": "loads", "values": [0.5, 0.6]},
+            ],
+        })
+        report = device.hourly_report(date(2026, 11, 26),
+                                      [foxess.PV_TOTAL_VARIABLE, "loads"])
+        self.assertEqual(report[foxess.PV_TOTAL_VARIABLE], {0: 1.0, 1: 2.0})
+        self.assertEqual(report["loads"], {0: 0.5, 1: 0.6})
+        self.assertEqual(len(device.calls), 1)
+
+    def test_a_variable_the_device_does_not_report_is_empty(self):
+        """Asking for something it does not have is not a crash."""
+        device = StubFoxESS({
+            "/op/v0/device/report/query": [
+                {"variable": foxess.PV_TOTAL_VARIABLE, "values": [1.0]},
+            ],
+        })
+        report = device.hourly_report(date(2026, 11, 26),
+                                      [foxess.PV_TOTAL_VARIABLE, "loads"])
+        self.assertEqual(report["loads"], {})
+
+    def test_the_hourly_pv_is_the_same_report(self):
+        """The array's yield is one variable of the day's report."""
+        device = StubFoxESS({
+            "/op/v0/device/report/query": [
+                {"variable": foxess.PV_TOTAL_VARIABLE, "values": [1.0, 2.0]},
+            ],
+        })
+        hours = device.hourly_pv(2026, 11, 26)
+        self.assertEqual(hours, {0: 1.0, 1: 2.0})
+
+
 if __name__ == "__main__":
     unittest.main()
