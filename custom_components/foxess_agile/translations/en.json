@@ -35,12 +35,26 @@
           "timezone": "Timezone",
           "mode": "Mode"
         }
+      },
+      "history": {
+        "title": "FoxESS Agile: the house's own history",
+        "description": "Optional. Two years of the house's own production and consumption seed the learned model with a seasonal load profile, and give the solar forecast a per-month calibration to work to. {hint}",
+        "data": {
+          "history_url": "Supabase URL",
+          "history_key": "API key",
+          "history_table": "Table",
+          "history_time_column": "Timestamp column",
+          "history_production_column": "Production column",
+          "history_consumption_column": "Consumption column"
+        }
       }
     },
     "error": {
       "cannot_connect": "The key was refused. Check the API key and the account number, and try again.",
       "no_inverters": "No inverter was found on this account. Check the API key and the cloud region.",
-      "unknown": "Something unexpected went wrong. The log has the details."
+      "unknown": "Something unexpected went wrong. The log has the details.",
+      "incomplete_history": "The URL, the key and the table are all needed. Leave them all blank to skip the history, or fill all three in.",
+      "no_history": "The history server answered, but there were no rows in it for the last week. Check the table name and the column names."
     },
     "abort": {
       "already_configured": "This account is already set up."

@@ -9,6 +9,7 @@ does not appear.
 from __future__ import annotations
 
 import logging
+from datetime import date, timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -22,6 +23,9 @@ from .const import (
     DEFAULT_DEGRADATION_P,
     DEFAULT_DRY_RUN_DAYS,
     DEFAULT_GROUP_BUDGET,
+    DEFAULT_HISTORY_CONSUMPTION_COLUMN,
+    DEFAULT_HISTORY_PRODUCTION_COLUMN,
+    DEFAULT_HISTORY_TIME_COLUMN,
     DEFAULT_INVERTER_KW,
     DEFAULT_MAX_SOC,
     DEFAULT_PERFORMANCE_RATIO,
@@ -36,6 +40,7 @@ from .const import (
     MODES,
 )
 from .foxess_api import FoxESS, FoxESSError
+from .history import History, HistoryError
 from .octopus_api import Octopus, OctopusError
 
 _LOGGER = logging.getLogger(__name__)
@@ -89,6 +94,20 @@ def _house_schema(defaults: dict[str, Any]) -> vol.Schema:
     })
 
 
+def _history_schema(defaults: dict[str, Any]) -> vol.Schema:
+    return vol.Schema({
+        vol.Optional("history_url", default=defaults.get("history_url", "")): str,
+        vol.Optional("history_key", default=defaults.get("history_key", "")): str,
+        vol.Optional("history_table", default=defaults.get("history_table", "")): str,
+        vol.Optional("history_time_column", default=defaults.get(
+            "history_time_column", DEFAULT_HISTORY_TIME_COLUMN)): str,
+        vol.Optional("history_production_column", default=defaults.get(
+            "history_production_column", DEFAULT_HISTORY_PRODUCTION_COLUMN)): str,
+        vol.Optional("history_consumption_column", default=defaults.get(
+            "history_consumption_column", DEFAULT_HISTORY_CONSUMPTION_COLUMN)): str,
+    })
+
+
 class FoxESSAgileConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """The three-step setup."""
 
@@ -98,6 +117,7 @@ class FoxESSAgileConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._data: dict[str, Any] = {}
         self._foxess: dict[str, Any] = {}
         self._octopus: dict[str, Any] = {}
+        self._house: dict[str, Any] = {}
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> Any:
         """Step one: the inverter."""
@@ -191,12 +211,8 @@ class FoxESSAgileConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_house(self, user_input: dict[str, Any] | None = None) -> Any:
         """Step three: the house, and how much autonomy it gets."""
         if user_input is not None:
-            data = {**self._foxess, **self._octopus, **user_input}
-            data["mode"] = user_input.get("mode", MODE_DRY_RUN)
-            data["dry_run_started"] = None
-            await self.async_set_unique_id(data.get("account_number") or "foxess-agile")
-            self._abort_if_unique_id_configured()
-            return self.async_create_entry(title="FoxESS Agile", data=data)
+            self._house = dict(user_input)
+            return await self.async_step_history()
 
         return self.async_show_form(
             step_id="house",
@@ -208,6 +224,88 @@ class FoxESSAgileConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "tariff": self._octopus.get("import_tariff", "?"),
                 "export_tariff": self._octopus.get("export_tariff", "?"),
                 "model": self._foxess.get("device_type", "?"),
+            },
+        )
+
+    async def async_step_history(self, user_input: dict[str, Any] | None = None) -> Any:
+        """Step four: the house's own history, if there is any.
+
+        This step is optional.  Left blank, the integration learns from the
+        meter's own readings and behaves exactly as it would have.  Filled
+        in, two years of the house's own production and consumption seed the
+        learned model with a seasonal load profile, and give the solar
+        forecast a per-month calibration to work to.
+        """
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            history = {
+                "history_url": user_input.get("history_url", ""),
+                "history_key": user_input.get("history_key", ""),
+                "history_table": user_input.get("history_table", ""),
+                "history_time_column": user_input.get(
+                    "history_time_column", DEFAULT_HISTORY_TIME_COLUMN),
+                "history_production_column": user_input.get(
+                    "history_production_column", DEFAULT_HISTORY_PRODUCTION_COLUMN),
+                "history_consumption_column": user_input.get(
+                    "history_consumption_column", DEFAULT_HISTORY_CONSUMPTION_COLUMN),
+            }
+            if any(history[key] for key in ("history_url", "history_key",
+                                            "history_table")):
+                # Something was given but not all of it: that is a mistake
+                # worth reporting, not a reason to guess at the rest.
+                if not all(history[key] for key in ("history_url", "history_key",
+                                                    "history_table")):
+                    errors["base"] = "incomplete_history"
+                else:
+                    try:
+                        reader = History(
+                            url=history["history_url"],
+                            key=history["history_key"],
+                            table=history["history_table"],
+                            time_column=history["history_time_column"],
+                            production_column=history["history_production_column"],
+                            consumption_column=history["history_consumption_column"],
+                        )
+                        rows = reader.fetch(date.today() - timedelta(days=7),
+                                            date.today())
+                        if not rows:
+                            errors["base"] = "no_history"
+                        else:
+                            data = {**self._foxess, **self._octopus,
+                                    **self._house, **history}
+                            data["mode"] = self._house.get("mode", MODE_DRY_RUN)
+                            data["dry_run_started"] = None
+                            await self.async_set_unique_id(
+                                data.get("account_number") or "foxess-agile")
+                            self._abort_if_unique_id_configured()
+                            return self.async_create_entry(title="FoxESS Agile",
+                                                           data=data)
+                    except HistoryError as exc:
+                        _LOGGER.debug("the history was refused: %s", exc)
+                        errors["base"] = "cannot_connect"
+                    except Exception as exc:  # noqa: BLE001 - the flow must not raise
+                        _LOGGER.debug("the history check failed: %s", exc)
+                        errors["base"] = "unknown"
+            else:
+                data = {**self._foxess, **self._octopus, **self._house, **history}
+                data["mode"] = self._house.get("mode", MODE_DRY_RUN)
+                data["dry_run_started"] = None
+                await self.async_set_unique_id(
+                    data.get("account_number") or "foxess-agile")
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(title="FoxESS Agile", data=data)
+
+        return self.async_show_form(
+            step_id="history",
+            data_schema=_history_schema(self._data),
+            errors=errors,
+            description_placeholders={
+                "hint": "Optional. The URL is your Supabase project's URL, "
+                        "the key is the service role key, and the table "
+                        "holds a timestamp with the production and the "
+                        "consumption in kWh. Leave it blank to skip this "
+                        "step: the integration learns from the meter either "
+                        "way.",
             },
         )
 

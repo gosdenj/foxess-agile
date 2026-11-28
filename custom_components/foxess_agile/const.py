@@ -26,6 +26,16 @@ DEFAULT_INVERTER_KW = 5.0
 DEFAULT_DEGRADATION_P = 1.0
 DEFAULT_FALLBACK_LOAD_KWH = 0.35
 
+#: The column names the house's own history is expected to have. A table
+#: that belongs to somebody else has names nobody here chose, so they are
+#: configurable - these are only the guesses.
+DEFAULT_HISTORY_TIME_COLUMN = "recorded_at"
+DEFAULT_HISTORY_PRODUCTION_COLUMN = "production_kwh"
+DEFAULT_HISTORY_CONSUMPTION_COLUMN = "consumption_kwh"
+
+#: How much of the house's own history to read, in days.
+HISTORY_DAYS = 730
+
 # --- physics ---------------------------------------------------------------
 
 #: Charging and discharging each lose a little. The pair is what a kWh bought

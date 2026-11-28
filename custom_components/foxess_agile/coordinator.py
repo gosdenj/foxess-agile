@@ -12,7 +12,7 @@ readings arrive days after the half hour they describe.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -26,6 +26,9 @@ from .const import (
     DEFAULT_DEGRADATION_P,
     DEFAULT_DRY_RUN_DAYS,
     DEFAULT_GROUP_BUDGET,
+    DEFAULT_HISTORY_CONSUMPTION_COLUMN,
+    DEFAULT_HISTORY_PRODUCTION_COLUMN,
+    DEFAULT_HISTORY_TIME_COLUMN,
     DEFAULT_INVERTER_KW,
     DEFAULT_MAX_SOC,
     DEFAULT_PERFORMANCE_RATIO,
@@ -39,6 +42,7 @@ from .const import (
     STORAGE_KEY,
 )
 from .foxess_api import FoxESS, FoxESSError
+from .history import History, HistoryError, factor_for_month, monthly_factors
 from .octopus_api import Octopus, OctopusError
 from .planner import apply_gate, evaluate_dump, next_action, plan
 from .solar import Solar, SolarError
@@ -88,6 +92,18 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                                                    DEFAULT_PERFORMANCE_RATIO)),
             timezone_name=entry.data.get("timezone", "Europe/London"),
         )
+        self.history = History(
+            url=entry.data.get("history_url", ""),
+            key=entry.data.get("history_key", ""),
+            table=entry.data.get("history_table", ""),
+            time_column=entry.data.get("history_time_column",
+                                       DEFAULT_HISTORY_TIME_COLUMN),
+            production_column=entry.data.get("history_production_column",
+                                             DEFAULT_HISTORY_PRODUCTION_COLUMN),
+            consumption_column=entry.data.get("history_consumption_column",
+                                              DEFAULT_HISTORY_CONSUMPTION_COLUMN),
+            timezone_name=entry.data.get("timezone", "Europe/London"),
+        )
         self.learning_store = Store(hass, 1, LEARNING_STORE)
         self.backup_store = Store(hass, 1, BACKUP_STORE)
         self.model: dict[str, Any] = learning.new_state()
@@ -95,6 +111,9 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_write: datetime | None = None
         self._last_groups: list[dict] = []
         self._pv_report_at: datetime | None = None
+        self._history_factor_at: date | None = None
+        self._history_factor: float | None = None
+        self._history_factors: dict[str, float] = {}
 
     # -- helpers ------------------------------------------------------------
 
@@ -142,6 +161,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         try:
             await self._async_load_model()
+            await self._async_seed_from_history()
             await self._async_poll_inverter(data)
             await self._async_poll_tariff(data)
             await self._async_poll_sky(data)
@@ -167,6 +187,77 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_save_model(self) -> None:
         """Keep the learned model."""
         await self.learning_store.async_save(self.model)
+
+    async def _async_seed_from_history(self) -> None:
+        """Seed the learned model from the house's own history, once.
+
+        Two years of the house's own consumption is what makes the load
+        profile *seasonal*: without it the model only knows the house as it
+        was this month.  The history is read once, at the start, and the
+        model's own updates take over from there - the meter's readings are
+        newer and better.
+
+        A history that cannot be read is not a reason to stop: the model
+        learns from the meter instead, which is what it does anyway.
+        """
+        if not self.history.configured or self.model.get("days"):
+            return
+        today = datetime.now(self.tz).date()
+        try:
+            rows = await self.hass.async_add_executor_job(
+                self.history.fetch_all, today - timedelta(days=HISTORY_DAYS),
+                today)
+        except HistoryError as exc:
+            _LOGGER.warning("the house's history could not be read: %s", exc)
+            return
+        if not rows:
+            _LOGGER.info("the house's history had no rows to seed the model with")
+            return
+        try:
+            self.model = await self.hass.async_add_executor_job(
+                self.history.seed, self.model, rows, self.tz)
+        except (HistoryError, ValueError) as exc:
+            _LOGGER.warning("the house's history could not be folded in: %s", exc)
+            return
+        await self._async_save_model()
+        _LOGGER.info("the learned model was seeded from %s days of history",
+                     self.model.get("days"))
+
+    async def _async_history_factor(self, poa: dict[str, float]) -> float | None:
+        """The array's collection factor for this month, from the history.
+
+        One factor across the year is a compromise across a seasonal swing
+        of about eight to one - a December factor is not a June factor.  The
+        history has the array's own production for two years, so the factor
+        can be fitted for each month in turn.
+        """
+        if not self.history.configured or not poa:
+            return None
+        today = datetime.now(self.tz).date()
+        # The factor is fitted once a day, not once a poll: it changes with
+        # the month, not with the minute, and the history is two years of it.
+        if self._history_factor_at and \
+                self._history_factor_at >= today:
+            return self._history_factor
+        self._history_factor_at = today
+        try:
+            rows = await self.hass.async_add_executor_job(
+                self.history.fetch, today - timedelta(days=HISTORY_DAYS),
+                today)
+        except HistoryError:
+            return self._history_factor
+        if not rows:
+            return self._history_factor
+        production = await self.hass.async_add_executor_job(
+            self.history.daily, rows, self.history.production_column)
+        factors = await self.hass.async_add_executor_job(
+            monthly_factors, production, poa)
+        if not factors:
+            return self._history_factor
+        self._history_factors = factors
+        self._history_factor = await self.hass.async_add_executor_job(
+            factor_for_month, factors, today)
+        return self._history_factor
 
     async def _async_poll_inverter(self, data: dict[str, Any]) -> None:
         """The inverter's own numbers."""
@@ -227,12 +318,21 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except (FoxESSError, SolarError) as exc:
                 _LOGGER.debug("the solar calibration could not be fitted: %s", exc)
 
-        forecast = await self.hass.async_add_executor_job(self.solar.forecast_kwh)
-        data["pv_today_kwh"] = round(self._pv_for(forecast, 0), 2)
-        data["pv_tomorrow_kwh"] = round(self._pv_for(forecast, 1), 2)
-        data["pv_note"] = forecast.get("note", "")
-        data["pv_calibrated"] = forecast.get("calibrated", False)
-        self._forecast = forecast
+        forecast = await self.hass.async_add_executor_job(self.solar.forecast)
+        # The month's own factor, fitted against the house's own record of
+        # what the array made.  It overrides the single fitted factor for
+        # this call, because a December factor is not a June factor.
+        factor = await self._async_history_factor(
+            forecast.get("poa_kwh_m2") or {})
+        scaled = await self.hass.async_add_executor_job(
+            self.solar.scale_forecast, forecast, factor)
+        data["pv_today_kwh"] = round(self._pv_for(scaled, 0), 2)
+        data["pv_tomorrow_kwh"] = round(self._pv_for(scaled, 1), 2)
+        data["pv_note"] = scaled.get("note", "")
+        data["pv_calibrated"] = scaled.get("calibrated", False)
+        data["pv_factor_source"] = ("the house's history" if factor
+                                     else "the inverter's own register")
+        self._forecast = scaled
 
     def _pv_for(self, forecast: dict[str, Any], days_ahead: int) -> float:
         """The forecast sunlight for the day *days_ahead* days from today."""

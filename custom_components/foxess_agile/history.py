@@ -90,7 +90,7 @@ class History:
             "Accept": "application/json",
         })
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with self._open(request, self.timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:200]
@@ -104,6 +104,11 @@ class History:
         if not isinstance(payload, list):
             raise HistoryError("the history server did not return rows")
         return payload
+
+    @staticmethod
+    def _open(request: urllib.request.Request, timeout: int) -> Any:
+        """Open the request. A seam, so the reader can be tested."""
+        return urllib.request.urlopen(request, timeout=timeout)
 
     def fetch_all(self, since: date, until: date) -> list[dict[str, Any]]:
         """Two years, in slices."""

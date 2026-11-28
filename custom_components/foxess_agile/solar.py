@@ -198,7 +198,17 @@ class Solar:
         ``note``.  Returns ``half_hourly_kwh`` (a list of kWh per slot, one
         list per local date), ``calibrated``, ``factor`` and ``note``.
         """
-        full = self.forecast()
+        return self.scale_forecast(self.forecast(), factor)
+
+    def scale_forecast(self, full: dict, factor: float | None = None) -> dict:
+        """A forecast that has already been fetched, with a factor applied.
+
+        This is the same work :meth:`forecast_kwh` does, split out so that a
+        caller which needs the forecast's irradiation *before* it knows which
+        factor to apply - because the factor is fitted per month, and the
+        irradiation is what it is fitted against - does not have to fetch the
+        sky twice.
+        """
         used = factor if factor is not None else self.factor
         if used is None:
             return {
