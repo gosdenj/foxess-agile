@@ -104,7 +104,7 @@ def main() -> int:
     tz = ZoneInfo(args.timezone)
     today = date.today()
     since = today - timedelta(days=int(round(args.years * 365.25)))
-    print(f"Reading {reader.table} from {since} to {today} ...")
+    print(f"Reading {reader.table} from {since} to {today} ...", flush=True)
     try:
         rows = reader.fetch_all(since, today)
     except history.HistoryError as exc:

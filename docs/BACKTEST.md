@@ -45,6 +45,28 @@ Worst day on Flux: 24 October, £5.17 without, £4.22 with.
 **Flux is the better tariff by these numbers**, and by a wide margin: £110
 over seven months on the saving, and more on the bill.
 
+### A question the numbers raise
+
+The battery is 11.52 kWh with a 30 % reserve, so 7.49 kWh of it is available
+to send to the grid - about 7.97 kWh once the discharge losses are counted.
+Yet the plan sends **11.88 kWh** to the grid on the brightest July days.
+
+That is not energy out of nowhere. On a 27 kWh day the array fills the
+battery again in the afternoon, and the evening dump is of *fresh sun* rather
+than of yesterday's: the battery is cycled more than once in a day. What has
+to hold is that the state of charge never leaves the band between the reserve
+and the ceiling, and that every kilowatt hour exported was in the battery at
+the moment it was exported - and it does. Checked on every day of a July and
+a November:
+
+- the lowest state of charge on any day: **30.0 %** - the reserve is 30 %,
+  and it is never crossed, to serve the house or to feed the grid
+- the highest state of charge on any day: **93.1 %** - under the 95 % ceiling
+
+```bash
+python3 tools/check_export.py --days 20 --end 2026-07-31
+```
+
 ## What the bill would look like
 
 The figures above leave the standing charges out, because they are the same

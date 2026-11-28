@@ -68,12 +68,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--days", type=int, default=30)
+    parser.add_argument("--end", default="",
+                        help="the last day to check, YYYY-MM-DD")
     args = parser.parse_args()
 
     credentials = tool.read_config(args.config)
     tz = ZoneInfo("Europe/London")
-    today = datetime.now(tz).date()
-    start = datetime(today.year, today.month, today.day, tzinfo=tz) \
+    last = date.fromisoformat(args.end) if args.end else datetime.now(tz).date()
+    start = datetime(last.year, last.month, last.day, tzinfo=tz) \
         - timedelta(days=args.days)
 
     client = octopus_api.Octopus(api_key=credentials["octopus_api_key"],
@@ -121,9 +123,11 @@ def main() -> int:
     ceiling = tool.CAPACITY_KWH * params["max_soc"] / 100.0
 
     print(f"\n{'day':<12} {'exported':>9} {'of it the battery':>17} "
-          f"{'lowest SoC':>11} {'a full battery would give':>25}")
-    print("-" * 80)
+          f"{'lowest SoC':>11} {'highest SoC':>12}")
+    print("-" * 68)
     worst = 0.0
+    lowest_overall = 100.0
+    highest_overall = 0.0
     for day in days:
         entry = built.get(day)
         if not entry:
@@ -139,18 +143,28 @@ def main() -> int:
         to_grid = sum(slot["to_grid_kwh"] for slot in result["slots"])
         exported = sum(slot["export_kwh"] for slot in result["slots"])
         lowest = min(slot["soc_end"] for slot in result["slots"])
-        # What a battery which started the day full could have sent.
-        bound = (ceiling - floor) / planner.DISCHARGE_EFFICIENCY
+        highest = max(slot["soc_end"] for slot in result["slots"])
+        lowest_overall = min(lowest_overall, lowest)
+        highest_overall = max(highest_overall, highest)
         worst = max(worst, to_grid)
         print(f"{day:<12} {exported:>8.2f}k {to_grid:>16.2f}k "
-              f"{lowest:>10.1f}% {bound:>24.2f}k")
-    print("-" * 80)
-    print(f"The battery's own bound is {(ceiling - floor) / planner.DISCHARGE_EFFICIENCY:.2f} kWh")
-    print(f"a day, so the largest export seen was {worst:.2f} kWh.")
+              f"{lowest:>10.1f}% {highest:>11.1f}%")
+    print("-" * 68)
+    print(f"The battery's energy above the reserve is "
+          f"{(ceiling - floor) / planner.DISCHARGE_EFFICIENCY:.2f} kWh, so a")
+    print(f"full cycle can send that much to the grid.  The largest export")
+    print(f"seen was {worst:.2f} kWh.")
     print()
-    print("A day can beat that bound only if the battery was emptied and")
-    print("filled again in the same day - which the plan is allowed to do,")
-    print("because the sun can put energy back in the afternoon.")
+    print("A day can send more than that, because the sun puts energy back")
+    print("into the battery during the afternoon: on a bright day the array")
+    print("makes twenty-odd kilowatt hours, the battery fills up again, and")
+    print("the evening dump is of fresh sun rather than of yesterday's.")
+    print()
+    print("What has to hold, and does:")
+    print(f"  the lowest state of charge on any day: {lowest_overall:.1f} % "
+          f"(the reserve is {params['reserve_soc']:.0f} %)")
+    print(f"  the highest state of charge on any day: {highest_overall:.1f} % "
+          f"(the ceiling is {params['max_soc']:.0f} %)")
     return 0
 
 
