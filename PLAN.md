@@ -170,30 +170,55 @@ The global settings surface (`/op/v0/device/setting/get`) offers only
 `PeakShaving`, `Feedin`, `Backup`, `SelfUse` — **no forced charge or
 discharge**. Forced modes exist *only* as a scheduler group.
 
-### 2.3 The group-count limit — the pivotal unknown
+### 2.3 The group-count limit — answered
 
-The v3 read declares `maxGroupCount: 96`. The v1/v2 reads return **exactly 8
-groups**: 4 active plus 4 disabled placeholders. If the array were 96 long the
-cloud would return 92 placeholders, so the array is 8.
+Measured again on 27 November 2026, reading all three scheduler endpoints on
+the same device with no write:
 
-Against that, the FoxESS community reports that
-`/op/v3/device/scheduler/enable` takes only the active schedules, and
-`foxess-ha` reports a hard 8-group limit on the write path.
+| Endpoint | Groups returned | `maxGroupCount` |
+|---|---:|---:|
+| `/op/v0/device/scheduler/get` | 8 | not declared |
+| `/op/v1/device/scheduler/get` | 8 | not declared |
+| `/op/v3/device/scheduler/get` | **4** | **96** |
 
-**Declared 96, observed 8.** Which one is the real ceiling is the first thing
-the build establishes (§6, test 1). The design works either way.
+The eight was a v0/v1 artefact: four active groups plus four disabled
+placeholders. The endpoint the software **writes** to is v3, and v3 returns
+only the active groups and declares a ceiling of **96**.
+
+So the ceiling is 96, not 8, and the "pivotal unknown" is settled: the plan
+is never short of room. The writer therefore uses the device's own declared
+limit rather than a hardcoded budget — a budget set lower than the device's
+limit folds windows away that the inverter had space for, and every folded
+window is money left on the table.
+
+What the *write* path accepts is still §6's test 1, and it is worth running:
+the declared ceiling and the accepted ceiling are not always the same thing.
 
 ### 2.4 Your current schedule
 
 The app has written four real groups — the Flux cheap band plus two manual
-top-ups:
+top-ups — measured again on 27 November 2026:
 
 | Window | Mode | fdPwr | fdSoc |
 |---|---|---|---|
 | 02:00 – 05:00 | ForceCharge | 5000 W | 100 % |
 | 12:00 – 13:00 | ForceCharge | 2500 W | 70 % |
-| 13:00 – 14:00 | ForceCharge | 3000 W | 85 % |
+| 13:00 – 14:59 | ForceCharge | 3000 W | 85 % |
 | 00:00 – 23:59 | SelfUse | 100 W | 20 % |
+
+Every group carries `minSocOnGrid: 10`, `maxSoc: 100`, `exportLimit: 100000`
+W, `importLimit: 100000` W and `pvLimit: 20000` W, and the three charge
+groups carry `secondWorkMode: SelfUse`.
+
+Two things follow from this that the earlier plan did not know:
+
+- **The inverter's own limits are not the constraint.** A 100 kW import limit
+  and a 100 kW export limit mean the inverter will not clip a 5 kW plan; the
+  real ceiling on export is the DNO connection and the inverter's own rating.
+- **The 02:00–05:00 force-charge to 100 % is exactly the Flux cheap band**,
+  and it already fills the battery. Under Flux the software's import-side job
+  is therefore not "find the cheap band" — that is fixed — but "decide how
+  much to hold for the peak, and when to release it".
 
 The fourth is a full-day `SelfUse` group that **overlaps** the other three.
 FoxESS's own app writes overlapping groups, which contradicts the "no
@@ -201,11 +226,6 @@ overlapping windows" rule in the third-party `foxess-control` documentation
 (`errno 42023`). That contradiction is test 2 in §6 — and it matters, because
 if overlaps are legal then one catch-all group can sit underneath N narrow
 windows and the group budget stops being the binding constraint.
-
-Note that the current 02:00–05:00 force-charge to 100 % is **exactly the Flux
-cheap band**, and it already fills the battery. Under Flux the software's
-import-side job is therefore not "find the cheap band" — that is fixed — but
-"decide how much to hold for the peak, and when to release it".
 
 **What the device reads back** (measured again on 27 November 2026, from
 `/op/v3/device/scheduler/get`, with no write):
