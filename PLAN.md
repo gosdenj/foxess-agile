@@ -1110,7 +1110,8 @@ and that the content is not in the root of the repository.
 
 ### 4.12 The card, and the catalogue
 
-Two questions the Marketplace raises that HACS did not.
+Two questions the Marketplace raises that HACS did not. Both were answered on
+28 November 2026.
 
 **Should the card have its own repository?** The Marketplace installs a
 dashboard card properly: it downloads the JavaScript file to
@@ -1121,20 +1122,26 @@ the whole of the card's installation, and the user adds
 
 It only does that for a repository of the **dashboard** type, and a repository
 holds one item of one type — so the card and the integration cannot both be
-installed from one repository. Today the card is copied into `config/www/` by
-hand and registered in `configuration.yaml`, which works everywhere and on
-every version, and is the only manual step in the whole install.
+installed from one repository.
 
-Splitting the card into its own repository would take that step away, at the
-price of a second repository to publish and a version to keep in step. It is
-a choice, not an obligation.
+**The card stays where it is.** It is copied into `config/www/` by hand and
+registered in `configuration.yaml`, which works on every version of Home
+Assistant, including the ones before the Marketplace existed. The cost is one
+manual step and two repositories to publish instead of one, with the card's
+version to keep in step with the integration's. The card's smoke test also
+lives beside the card, which is where it belongs. The manual step is
+documented in the README.
 
 **Should the integration be in the catalogue?** The catalogue is still
 `hacs/default`, and it is how an integration is found without a link. The
 review wants more than the HACS action does: a **brand icon**, the
 **hassfest** action passing as well, and a pull request against
-`hacs/default` — which the HACS team says takes **months** to review. The
-repository is not in the catalogue today, and is installed from a link.
+`hacs/default` — which the HACS team says takes **months** to review.
+
+**Not for now.** The repository is installed from a link, which works, and the
+link reaches everybody who follows it. The two prerequisites — the brand icon
+and hassfest — are known and cheap, and can be done when the catalogue is
+wanted.
 
 ---
 
@@ -1314,6 +1321,8 @@ what the surplus gate is for.
 | | |
 |---|---|
 | Interface | Custom integration, no container — the Marketplace from Home Assistant 2026.11, HACS before that |
+| The Lovelace card | stays in this repository, copied into `config/www/` by hand; it is not given a repository of its own |
+| The default catalogue | not for now — the integration is installed from a link |
 | Repository | `github.com/gosdenj/foxess-agile`, public |
 | Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
 | Reserve | **30 %** — confirmed, knowing it costs 72.5p a day against the inverter's own 10 % floor, and that it does *not* cost the evening peak |
