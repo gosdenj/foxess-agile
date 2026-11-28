@@ -776,6 +776,17 @@ smaller α, so one shower does not become the new normal for that slot.
 > is learned a day at a time as the days go by, and the datalogger's
 > retention is not a limit on it.
 
+> **A model that learned its shape the old way starts again.** The profile
+> used to come from the meter's import readings, and a model carrying that
+> shape is not a model of this house. It is thrown away rather than allowed
+> to decay into the right one — decay at α_L = 0.15 takes a fortnight, and
+> every one of those days would be planned on a picture of the inverter's
+> charging schedule. The dry run is only a week long, so there is no room
+> for that. It starts again **filled in**: the fourteen days of hourly
+> detail the inverter still keeps are folded in at once, which takes about
+> two seconds and leaves the profile settled from the first hour of the
+> dry run.
+
 **A2. The monthly level** `monthly[MM]` — the house's typical use on an
 ordinary day of each calendar month, in kWh.
 

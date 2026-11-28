@@ -62,6 +62,17 @@ BACKUP_STORE = f"{DOMAIN}.backup"
 #: How much a plan has to change before it is worth another write.
 WRITE_INTERVAL = timedelta(minutes=10)
 
+#: Where the shape of a day comes from.  The profile used to be learned
+#: from the meter's import readings, which measure the grid rather than the
+#: house, so a model from before that has to learn its shape again.
+PROFILE_SOURCE = "inverter"
+
+#: How many days of the inverter's hourly detail to fold in when the shape
+#: is learned afresh.  The device keeps about five weeks; a fortnight is
+#: enough for the shape to have settled, and the rest is learned day by
+#: day after that.
+PROFILE_BACKFILL_DAYS = 14
+
 
 class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Polls, plans, and writes when it is allowed to."""
@@ -726,6 +737,54 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         learning.update_monthly(self.model,
                                 {when.strftime("%m"): sum(days) / len(days)})
 
+    async def _async_seed_profile(self) -> None:
+        """Start the shape of a day again, from the inverter's own register.
+
+        The profile used to be learned from the meter's import readings,
+        which measure the grid rather than the house.  A model that learned
+        its shape that way is not a model of this house, so it starts again
+        - and it starts again *filled in*, because the inverter still keeps
+        a month of hourly detail and there is no reason to spend a fortnight
+        learning what can be read.
+
+        The days are folded in oldest first, so that the profile ends up
+        weighted towards the recent, which is what the online update would
+        have produced anyway.
+        """
+        if self.model.get("profile_source") == PROFILE_SOURCE:
+            return
+        learning.reset_profile(self.model)
+        self.model["profile_source"] = PROFILE_SOURCE
+        yesterday = datetime.now(self.tz).date() - timedelta(days=1)
+        # The days before yesterday: yesterday itself is learned the usual
+        # way, by the loop that runs every day.
+        days = [yesterday - timedelta(days=back)
+                for back in range(PROFILE_BACKFILL_DAYS, 0, -1)]
+        learned = 0
+        for day in days:
+            try:
+                report = await self.hass.async_add_executor_job(
+                    self.foxess.hourly_report, day, [LOADS_VARIABLE])
+            except FoxESSError as exc:
+                _LOGGER.debug("the inverter's hourly report could not be read "
+                              "for %s: %s", day, exc)
+                break
+            loads = report.get(LOADS_VARIABLE) or {}
+            if not loads:
+                # The datalogger has forgotten this day, and it has
+                # forgotten every day before it.
+                break
+            learning.update_load(self.model, [
+                observation
+                for hour, value in loads.items()
+                for observation in (
+                    {"slot": hour * 2, "kwh": float(value) / 2.0},
+                    {"slot": hour * 2 + 1, "kwh": float(value) / 2.0},
+                )])
+            learned += 1
+        _LOGGER.info("the shape of the house was learned again from %s days "
+                     "of the inverter's own register", learned)
+
     async def _async_learn_from_readings(self) -> None:
         """Fold yesterday into the learned model.
 
@@ -745,6 +804,10 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         key = yesterday.isoformat()
         if self.model.get("learned") == key:
             return
+
+        # A model that learned its shape from the meter's import readings
+        # starts again, from the inverter's own register.
+        await self._async_seed_profile()
 
         try:
             report = await self.hass.async_add_executor_job(

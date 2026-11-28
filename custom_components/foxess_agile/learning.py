@@ -48,6 +48,12 @@ def new_state() -> dict[str, Any]:
         # history.  It is folded in once: doing it again would pull the
         # profile back towards the past.
         "profile_seeded": False,
+        # Where the shape of a day came from.  The profile used to be
+        # learned from the meter's import readings, which measure the grid
+        # rather than the house, so a model that learned its shape that way
+        # starts again rather than carry on with a shape that is not the
+        # house's.
+        "profile_source": "",
         "realisation": 1.0,
         "realisation_seen": 0,
         "realisation_spread": 0.0,
@@ -142,6 +148,18 @@ def update_load(state: dict[str, Any], observations: list[dict[str, Any]]) -> No
                 alpha = LOAD_OUTLIER_ALPHA
             state["load"][slot] += alpha * (value - typical)
         state["load_seen"][slot] += 1
+
+
+def reset_profile(state: dict[str, Any]) -> None:
+    """Forget the shape of a day.
+
+    The profile is what the house does with its power, and it is only worth
+    keeping if it was measured from the house.  A shape learned from
+    anything else is thrown away rather than allowed to decay into the
+    right one.
+    """
+    state["load"] = [0.0] * SLOTS_PER_DAY
+    state["load_seen"] = [0] * SLOTS_PER_DAY
 
 
 def update_scale(state: dict[str, Any], day_total: float,

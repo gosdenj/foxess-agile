@@ -146,15 +146,38 @@ class LearningSourceTest(unittest.TestCase):
             datetime(2026, 11, 27, 12, 0, tzinfo=TZ), TZ)
         self.assertAlmostEqual(coordinator.model["load"][quiet], 0.2, places=3)
 
-    def test_the_hourly_report_is_asked_for_once(self):
-        """The device does not like being asked twice."""
+    def test_the_day_is_asked_for_once(self):
+        """The device does not like being asked twice.
+
+        Yesterday's own report is asked for once, and it carries both the
+        house's use and the sun, because the device will only give them
+        in one report.
+        """
         coordinator = _coordinator(_hours(), _register([18.4] * 31))
         asyncio.run(coordinator._async_learn_from_readings())
         asked = [call for call in coordinator.foxess.calls
-                 if call[0] == "hourly_report"]
+                 if call[0] == "hourly_report"
+                 and PV_TOTAL_VARIABLE in call[2]]
         self.assertEqual(len(asked), 1)
         self.assertIn(LOADS_VARIABLE, asked[0][2])
-        self.assertIn(PV_TOTAL_VARIABLE, asked[0][2])
+
+    def test_the_shape_is_learned_again_from_the_days_the_inverter_keeps(self):
+        """A fortnight of the inverter's own detail, folded in at once.
+
+        There is no reason to spend a fortnight learning what the device
+        still has, and the dry run is only a week long.
+        """
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        coordinator.model["profile_source"] = ""
+        asyncio.run(coordinator._async_learn_from_readings())
+        asked = [call for call in coordinator.foxess.calls
+                 if call[0] == "hourly_report"
+                 and PV_TOTAL_VARIABLE not in call[2]]
+        self.assertEqual(len(asked), coordinator_module.PROFILE_BACKFILL_DAYS)
+        # Every half hour has been seen: the fortnight that was folded in,
+        # and yesterday, which is learned the usual way.
+        self.assertEqual(set(coordinator.model["load_seen"]),
+                         {coordinator_module.PROFILE_BACKFILL_DAYS + 1})
 
     def test_the_day_is_only_taught_once(self):
         """The readings settle overnight, so yesterday is taught once."""
@@ -232,3 +255,39 @@ class LearningLevelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileSourceTest(unittest.TestCase):
+    """What happens to a model that learned its shape the old way."""
+
+    def test_a_profile_from_the_meter_starts_again(self):
+        """The old shape is not the house's, so it is thrown away.
+
+        A model that learned its shape from the meter's import readings
+        carries a picture of the inverter's charging schedule.  Allowed to
+        decay it would take a fortnight to become right, and the plan
+        would be wrong for every one of those days.
+        """
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        # A model from before the fix: the shape is the meter's import.
+        coordinator.model["load"] = [2.0] * 48
+        coordinator.model["load_seen"] = [5] * 48
+        coordinator.model["profile_source"] = ""
+
+        asyncio.run(coordinator._async_learn_from_readings())
+
+        self.assertEqual(coordinator.model["profile_source"], "inverter")
+        # The meter's shape is gone.
+        self.assertLess(max(coordinator.model["load"]), 1.0)
+
+    def test_a_profile_already_from_the_inverter_is_kept(self):
+        """The shape is only learned again once."""
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        coordinator.model["profile_source"] = "inverter"
+        before = list(coordinator.model["load"])
+
+        asyncio.run(coordinator._async_learn_from_readings())
+
+        self.assertEqual(coordinator.model["profile_source"], "inverter")
+        # The old shape is still there, with yesterday folded in.
+        self.assertEqual(coordinator.model["load_seen"][24], 1)
