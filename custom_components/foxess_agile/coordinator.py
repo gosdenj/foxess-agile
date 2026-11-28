@@ -29,6 +29,7 @@ from .const import (
     DEFAULT_HISTORY_CONSUMPTION_COLUMN,
     DEFAULT_HISTORY_PRODUCTION_COLUMN,
     DEFAULT_HISTORY_TIME_COLUMN,
+    HISTORY_DAYS,
     HISTORY_REFRESH_DAYS,
     DEFAULT_INVERTER_KW,
     DEFAULT_MAX_SOC,
@@ -40,6 +41,7 @@ from .const import (
     MODE_DRY_RUN,
     MODE_SUGGEST,
     POLL_FOXESS,
+    PV_REPORT_INTERVAL,
     STORAGE_KEY,
 )
 from .foxess_api import FoxESS, FoxESSError, LOADS_VARIABLE, PV_TOTAL_VARIABLE
@@ -325,7 +327,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         now = datetime.now(self.tz)
         if self._pv_report_at is None or \
-                now - self._pv_report_at > PV_REPORT_INTERVAL:
+                now - self._pv_report_at > timedelta(seconds=PV_REPORT_INTERVAL):
             self._pv_report_at = now
             try:
                 pv_daily = await self.hass.async_add_executor_job(
