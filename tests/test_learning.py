@@ -11,7 +11,7 @@ is remembered.
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -126,6 +126,58 @@ class ScaleTest(unittest.TestCase):
         learning.update_scale(state, 20.0, 10.0)
         forecast = learning.load_forecast(state, [{"start": NOON}], TZ)
         self.assertEqual(forecast, [1.6])
+
+
+class MonthlyScaleTest(unittest.TestCase):
+    """The house's level in each calendar month."""
+
+    def test_the_monthly_total_is_remembered(self):
+        """What the history says a January day adds up to."""
+        state = learning.new_state()
+        learning.update_monthly(state, {"01": 21.0, "08": 14.0})
+        self.assertAlmostEqual(state["monthly"]["01"], 21.0, places=3)
+        self.assertAlmostEqual(state["monthly"]["08"], 14.0, places=3)
+
+    def test_a_nonsense_total_is_ignored(self):
+        state = learning.new_state()
+        learning.update_monthly(state, {"01": "quite a lot", "02": -5.0,
+                                        "03": 0.0})
+        self.assertEqual(state["monthly"], {})
+
+    def test_the_month_sets_the_level_and_the_profile_the_shape(self):
+        """A January day adds up to the January total.
+
+        The profile says when the house uses energy; the month says how
+        much of it there is.  So the forecast for a half hour is the
+        profile's share of the day times the day's total.
+        """
+        state = learning.new_state()
+        learning.update_load(state, [slot(NOON_SLOT, 0.8)])
+        learning.update_monthly(state, {"01": 21.0})
+        # The profile's total is 0.8, so January's factor is 21 / 0.8.
+        forecast = learning.load_forecast(state, [{"start": NOON}], TZ)
+        self.assertAlmostEqual(forecast[0], 21.0, places=3)
+
+    def test_a_month_with_no_total_falls_back_to_the_scale(self):
+        """Without a history for that month, the old behaviour stands."""
+        state = learning.new_state()
+        learning.update_load(state, [slot(NOON_SLOT, 0.8)])
+        learning.update_scale(state, 20.0, 10.0)
+        learning.update_monthly(state, {"08": 14.0})
+        forecast = learning.load_forecast(state, [{"start": NOON}], TZ)
+        self.assertEqual(forecast, [1.6])
+
+    def test_the_month_follows_the_slot(self):
+        """A July slot gets July's total, not January's."""
+        state = learning.new_state()
+        learning.update_load(state, [slot(NOON_SLOT, 0.8)])
+        learning.update_monthly(state, {"01": 21.0, "07": 14.0})
+        january = learning.load_forecast(
+            state, [{"start": datetime(2026, 1, 5, 12, 0, tzinfo=TZ)}], TZ)
+        july = learning.load_forecast(
+            state, [{"start": datetime(2026, 7, 5, 12, 0, tzinfo=TZ)}], TZ)
+        self.assertAlmostEqual(january[0], 21.0, places=3)
+        self.assertAlmostEqual(july[0], 14.0, places=3)
 
 
 class ForecastAccuracyTest(unittest.TestCase):
@@ -288,3 +340,54 @@ class ClockSlotTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnitsTest(unittest.TestCase):
+    """The units of the load model.
+
+    The profile says when the house uses energy; the month says how much.
+    Both have to be in the same units - kilowatt hours of the house's own
+    use - or the forecast is a fiction with a number attached to it.
+    """
+
+    def test_the_forecast_adds_up_to_the_month(self):
+        """A January day adds up to January's typical day."""
+        state = learning.new_state()
+        for index in range(48):
+            learning.update_load(state, [slot(index, 0.4)])
+        learning.update_monthly(state, {"01": 21.0})
+        slots = [{"start": datetime(2026, 1, 5, 0, 0, tzinfo=TZ)
+                  + timedelta(minutes=30 * index)}
+                 for index in range(48)]
+        forecast = learning.load_forecast(state, slots, TZ)
+        self.assertAlmostEqual(sum(forecast), 21.0, places=3)
+
+    def test_the_profile_only_counts_the_half_hours_it_knows(self):
+        """A half hour with no observation has no shape."""
+        state = learning.new_state()
+        learning.update_load(state, [slot(NOON_SLOT, 0.8)])
+        shape = learning.profile_shape(state)
+        self.assertIsNone(shape[3])
+        self.assertEqual(shape[NOON_SLOT], 0.8)
+        self.assertAlmostEqual(learning.profile_total(state), 0.8, places=3)
+
+    def test_the_scale_is_a_day_against_the_month(self):
+        """The scale is how much the house is using against its norm."""
+        state = learning.new_state()
+        learning.update_scale(state, 21.0, 20.0)
+        self.assertAlmostEqual(state["scale"], 1.05, places=3)
+
+    def test_a_scale_measured_against_the_wrong_thing_is_not_used(self):
+        """The scale needs a reference to be measured against."""
+        state = learning.new_state()
+        learning.update_scale(state, 21.0, 0.0)
+        self.assertEqual(state["scale"], 1.0)
+        self.assertEqual(state["scale_seen"], 0)
+
+    def test_the_scale_moves_towards_the_new_ratio(self):
+        """A change of habit is noticed and carried forward."""
+        state = learning.new_state()
+        learning.update_scale(state, 20.0, 10.0)
+        self.assertAlmostEqual(state["scale"], 2.0, places=3)
+        learning.update_scale(state, 10.0, 10.0)
+        self.assertAlmostEqual(state["scale"], 1.8, places=3)

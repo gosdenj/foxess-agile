@@ -151,10 +151,20 @@ Checked against the inverter's *hourly* register of house consumption on the
 | The evening peak half hour, average | 0.48 kWh |
 | The worst half hour on any day | 1.6 kWh, in the 02:00–04:30 charging window |
 
+**The integration now learns its load from the same place.** The shipped
+model takes the *shape* of the day from the inverter's hourly register of
+house consumption and the *total* from its daily register, rather than from
+the meter's import readings. That is the same distinction this backtest
+draws, and `tools/check_load_model.py` measures what the difference is
+worth: over 21 days in November 2026, a forecast built from the meter's
+import shape was out by 0.44 kWh a half hour against the house's real use
+and left the house without power in 73 half hours, where the forecast built
+from the inverter's register was out by 0.16 kWh and served the house every
+day.
+
 So the shape is good - a sixth of a kilowatt hour in the average half hour -
 and the worst case is the small hours, which is where the plan buys the
-energy it sells in the evening. The size of the arbitrage is uncertain by
-roughly that much: a few pence a day, not tens of pence.
+energy it sells in the evening. The size of the arbitrage is uncertain byroughly that much: a few pence a day, not tens of pence.
 
 Two more things worth knowing about the data, because they bound what any
 backtest of this house can claim:

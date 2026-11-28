@@ -39,6 +39,11 @@ DEFAULT_HISTORY_CONSUMPTION_COLUMN = "consumption_kwh"
 #: How much of the house's own history to read, in days.
 HISTORY_DAYS = 730
 
+#: How often the learned model is re-seeded from that history, in days.  The
+#: pattern is a season and not a day, so a month is often enough - and the
+#: re-seed is what keeps it from going stale.
+HISTORY_REFRESH_DAYS = 30
+
 # --- physics ---------------------------------------------------------------
 
 #: Charging and discharging each lose a little. The pair is what a kWh bought

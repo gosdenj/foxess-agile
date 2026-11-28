@@ -342,6 +342,38 @@ solar sensors.
 The same numbers are in `foxess-dashboard`, so that dashboard's forecast is
 over-predicting by the same factor.
 
+**The inverter keeps the house's own consumption, hour by hour.** The device's
+report endpoint (`POST /op/v0/device/report/query`) returns two shapes:
+
+| `dimension` | What it gives | Kept for |
+|---|---|---|
+| `month` | one value per **day** of a month, positionally | the whole history (2025-01 returns zeros; 2025-06 and later work) |
+| `day` | 24 values, one per **hour**, local time | about five weeks |
+
+`loads` is the house's own consumption — what the house used, whether it came
+from the grid, the sun or the battery. That is the measurement the planner
+needs, and it is not the same thing as the meter's import readings.
+
+Three facts about it, all measured on this house:
+
+- The **hourly sum is about 1.5 kWh a day below the daily register** (mean
+  −1.53 kWh/day over 37 days, 24 October to 27 November 2026), because each
+  hour is rounded to a tenth of a kilowatt hour. The daily register is the
+  better total; the hourly report is the only source of shape.
+- The house's real shape, averaged over 37 days, is **flat** — 0.26 to
+  0.43 kWh a half hour through the day — and rises in the evening to
+  **0.48 kWh at 18:00 and 0.57 kWh at 19:00**. The meter's import over the
+  same period is a different shape entirely: 2.29 kWh at 03:30, 0.01 kWh at
+  19:00.
+- On the **daily** register the identity `loads = import + discharge −
+  charge` holds closely, so the daily figures can be checked against the
+  meter's.
+
+The daily register and the Supabase table are the same measurement: every
+column of `solar_data_entries` matches the inverter's own register exactly
+(mean and worst error 0.00 kWh), so the history is a mirror of the device
+rather than a second opinion.
+
 ### 2.8 What you already have that we can reuse
 
 `~/GitHub/foxess/foxess-dashboard` already contains, standard-library only:
@@ -704,8 +736,7 @@ Four learned quantities, all exponentially weighted, all persisted in the
 integration's storage so they survive restarts:
 
 **A. The load profile** `load_hat[slot]` — an EWMA of the observed half-hourly
-consumption at that slot-of-day, learned from the meter's settled readings
-(which arrive about two days late).
+consumption at that slot-of-day.
 
 ```
 load_hat[s] ← load_hat[s] + α_L × (observed[s] − load_hat[s])
@@ -715,17 +746,73 @@ load_hat[s] ← load_hat[s] + α_L × (observed[s] − load_hat[s])
 is treated as an outlier — someone ran the oven — and folded in with a much
 smaller α, so one shower does not become the new normal for that slot.
 
-**B. The daily scale** `scale` — how much the household's total usage has moved
-since the profile was learned, as a ratio. Computed each day from the settled
-readings:
+> **The observation is the house's own consumption, and nothing else.**
+> It comes from the inverter's hourly register (`loads`), which measures what
+> the house used in each hour of the day. It does **not** come from the
+> meter's import readings, and this is worth being precise about, because the
+> two look interchangeable and are not.
+>
+> The meter's import series says what came **off the grid**. When the
+> battery is charging from the grid that is the battery, not the house; when
+> the sun and the battery are serving the house the meter says nothing at
+> all. Measured on this house over 21 days in November 2026, the meter's
+> import is 2.29 kWh in the half hour at 03:30 — the inverter's own
+> overnight charging window — and 0.01 kWh at 19:00, when the house is at
+> its busiest. The real consumption at 19:00 is 0.57 kWh. The import series
+> is a picture of the inverter's charging schedule, not of the house.
+>
+> Feeding that to the planner does not merely make the forecast less
+> accurate; it makes the plan wrong. Measured against the house's real
+> consumption over those 21 days, the forecast from the meter's shape was
+> out by 0.44 kWh a half hour on average and by 2.87 kWh at worst; the
+> forecast from the inverter's register was out by 0.16 kWh on average and
+> 1.35 kWh at worst. Worse, playing both plans back against the real house,
+> the plan made from the meter's shape left the house without power in 73
+> half hours, on 17 of the 21 days, because the windows it chose assumed the
+> house needed nothing in the evening. The plan made from the inverter's
+> register served the house every day.
+>
+> The inverter's hourly report is kept for about five weeks, so the profile
+> is learned a day at a time as the days go by, and the datalogger's
+> retention is not a limit on it.
+
+**A2. The monthly level** `monthly[MM]` — the house's typical use on an
+ordinary day of each calendar month, in kWh.
+
+This is the seasonal half of the forecast, and it cannot come from a recent
+week: a January and an August are different, and only a season of history
+knows it. It is read from the house's own two-year record — the `loads`
+register, mirrored into Supabase — with each calendar month averaged over
+the years it appears in. The inverter's own daily register supplies the same
+figure for any month the history has not reached, so the level is known even
+without a history.
+
+The profile and the level are in the same units — kilowatt hours of the
+house's own use — and the forecast is their product:
 
 ```
-scale ← scale + α_S × (day_total / profile_total − scale)
+load[s] ← load_hat[s] × (monthly[month] / Σ load_hat) × scale
+```
+
+so the day's total comes to the month's typical daily total, and the shape
+says how it is spread across the day.
+
+**B. The daily scale** `scale` — how much the household's total usage has moved
+since the level was learned, as a ratio. Computed each day from the
+inverter's daily register against the month's level:
+
+```
+scale ← scale + α_S × (day_total / month_level − scale)
 ```
 
 α_S = 0.2. This is what catches *someone is home more often*, a heat pump
 coming on, an EV arriving. Without it the profile is a set of averages and a
 change of habit is invisible for weeks.
+
+Both numbers are in kilowatt hours of the house's own use. The daily register
+is the better total — the hourly report rounds each hour to a tenth of a
+kilowatt hour and adds up to about 1.5 kWh a day below it — so the register
+provides the day's total and the hourly report provides the shape.
 
 **C. PV realisation and per-slot bias** — how much of the forecast actually
 materialises, and where it is systematically wrong.
@@ -754,10 +841,12 @@ it more cautious. This is the mechanism that stops the planner from repeating a
 mistake: if the sun has not come and the dumps have been landing badly, it
 stops dumping.
 
-**Cold start.** With no data, the model falls back to a flat typical profile
-scaled by the last known daily total, and the uncalibrated PV forecast. It
-says so — the card shows "learning from N days of data", and diagnostics
-reports the sample counts.
+**Cold start.** With no data, the model falls back to the month's level
+spread evenly across the day, and the uncalibrated PV forecast. It says so —
+the card shows "learning from N days of data", and diagnostics reports the
+sample counts. The profile fills in within a day or two, because the
+inverter's hourly register always has the day before; only the *shape* takes
+a fortnight to settle.
 
 **Everything is deterministic and inspectable.** These are four coefficients
 and four arrays with explicit update rules, so a test can assert what happens
@@ -1140,6 +1229,7 @@ non-half-hourly export profile, not a business profile. So:
 | The house's own history | optional; the setup step and the seeding are in place, and it needs the URL, key, table and column names |
 | Dump | gated on the solar forecast, the load prediction and the learned dump score |
 | Learning | four EWMA models — load profile, daily scale, PV realisation, dump outcome |
+| The load model's source | the **inverter's** register of house consumption — the hourly report for the shape, the daily register for the total. Not the meter's import readings, which measure the grid rather than the house |
 | PV | calibrated Open-Meteo plane-of-array forecast, ported from the dashboard |
 | Language | standard library only, like the rest of your code |
 
@@ -1193,6 +1283,7 @@ foxess-agile/
 | `POST /op/v3/device/scheduler/enable` | **write**, with `extraParam` |
 | `POST /op/v1/device/scheduler/get/flag` | the master switch |
 | `POST /op/v0/device/setting/get` | global settings |
+| `POST /op/v0/device/report/query` | the production reports: `dimension: "month"` gives a value per **day** of a month, `dimension: "day"` gives 24 hourly values. Variables: `PVEnergyTotal` (the array), `loads` (the house's own consumption), `gridConsumption`, `feedin`, `chargeEnergyToTal`, `dischargeEnergyToTal` |
 
 Note: `POST /op/v0/device/scheduler/get` returns `result: null` for a schedule
 set in the app. Use v1 or v3 to read.

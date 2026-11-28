@@ -47,6 +47,9 @@ EXTRA_NUMERIC_FIELDS = (
 #: The production report's name for the array's daily energy.
 PV_TOTAL_VARIABLE = "PVEnergyTotal"
 
+#: The production report's name for the house's own consumption.
+LOADS_VARIABLE = "loads"
+
 
 def _report_values(result: Any, variable: str) -> list:
     """The values of one variable in a production report.
@@ -362,6 +365,43 @@ class FoxESS:
 
     # -- telemetry ---------------------------------------------------------
 
+    def daily_report(self, when: date,
+                     variables: list[str]) -> dict[str, dict[int, float]]:
+        """One value per day of a month, for several variables.
+
+        The report's "month" dimension gives one value per day of the month,
+        positionally, so the first value is the first of the month.  The days
+        are given as numbers - 1 to 31 - because that is what they are.
+
+        A day with nothing in it - a day in the future, or a day with no
+        sun - comes back as zero, which is also what an unreadable day looks
+        like, so the two cannot be told apart.  That is why the daily
+        figures are only used as a total, and the hourly report is used
+        where the shape matters.
+        """
+        sn = self._require_sn()
+        result = self.request("/op/v0/device/report/query", {
+            "sn": sn,
+            "dimension": "month",
+            "variables": list(variables),
+            "year": when.year,
+            "month": when.month,
+            "day": 31,
+        }).get("result")
+        out: dict[str, dict[int, float]] = {}
+        for variable in variables:
+            days: dict[int, float] = {}
+            for index, value in enumerate(_report_values(result, variable)):
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if number < 0:
+                    continue
+                days[index + 1] = number
+            out[variable] = days
+        return out
+
     def daily_pv(self, year: int, month: int) -> dict[str, float]:
         """The array's production for each day of a month, in kWh.
 
@@ -371,29 +411,18 @@ class FoxESS:
         left out rather than reported as zero, because zero is also what an
         unreadable day looks like and the two mean different things.
         """
-        sn = self._require_sn()
-        result = self.request("/op/v0/device/report/query", {
-            "sn": sn,
-            "dimension": "month",
-            "variables": [PV_TOTAL_VARIABLE],
-            "year": year,
-            "month": month,
-            "day": 28,
-        }).get("result")
-        values = _report_values(result, PV_TOTAL_VARIABLE)
+        values = (self.daily_report(date(year, month, 1),
+                                    [PV_TOTAL_VARIABLE])
+                  .get(PV_TOTAL_VARIABLE) or {})
         out: dict[str, float] = {}
-        for index, value in enumerate(values):
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                continue
+        for day, number in values.items():
             if number <= 0:
                 continue
             try:
-                day = date(year, month, index + 1)
+                when = date(year, month, day)
             except ValueError:
                 break
-            out[day.isoformat()] = number
+            out[when.isoformat()] = number
         return out
 
     def hourly_report(self, day: date,

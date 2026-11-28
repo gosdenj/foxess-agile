@@ -39,6 +39,15 @@ def new_state() -> dict[str, Any]:
         "load_seen": [0] * SLOTS_PER_DAY,
         "scale": 1.0,
         "scale_seen": 0,
+        # The house's typical use in each calendar month, a day at a time.
+        # Two winters and two summers are better than one, and the pattern
+        # repeats, so a month is a month of the year and not a particular
+        # year.
+        "monthly": {},
+        # Whether the shape of a day has been folded in from a half-hourly
+        # history.  It is folded in once: doing it again would pull the
+        # profile back towards the past.
+        "profile_seeded": False,
         "realisation": 1.0,
         "realisation_seen": 0,
         "realisation_spread": 0.0,
@@ -73,6 +82,8 @@ def load_state(stored: dict[str, Any] | None) -> dict[str, Any]:
         state[key] = values
     if not isinstance(state.get("pv_forecast"), dict):
         state["pv_forecast"] = {}
+    if not isinstance(state.get("monthly"), dict):
+        state["monthly"] = {}
     return state
 
 
@@ -86,6 +97,19 @@ def clock_slot(moment: datetime, tz: Any) -> int:
     return local.hour * 2 + (0 if local.minute < 30 else 1)
 
 
+def _number(value: Any, default: float = 0.0) -> float:
+    """A number, whatever was stored, or the default."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _numbers(values: Any) -> list[float]:
+    """A list of numbers, whatever was stored."""
+    return [_number(value) for value in values or []]
+
+
 # --- the load profile --------------------------------------------------------
 
 
@@ -93,6 +117,11 @@ def update_load(state: dict[str, Any], observations: list[dict[str, Any]]) -> No
     """Fold a day's worth of half-hourly consumption into the profile.
 
     ``observations`` is a list of ``{'slot': clock_slot, 'kwh': float}``.
+
+    The consumption has to be the **house's own**.  The inverter's register
+    of what the house used is the only place that is measured hour by hour;
+    the meter's readings are what came off the grid, and when the battery is
+    charging from the grid that is mostly the battery and not the house.
     """
     for observation in observations or []:
         slot = observation.get("slot")
@@ -116,16 +145,27 @@ def update_load(state: dict[str, Any], observations: list[dict[str, Any]]) -> No
 
 
 def update_scale(state: dict[str, Any], day_total: float,
-                 profile_total: float) -> None:
-    """Fold the day's total in, so a change of habit is noticed."""
+                 expected: float) -> None:
+    """Fold in how much the house used against what it should have used.
+
+    ``expected`` is the reference the day is measured against: the house's
+    typical use for the month when that is known, and otherwise the
+    profile's own daily total.  What comes out is a multiplier on the
+    seasonal level, so a house that has started using more - or less - than
+    it used to is noticed and carried forward.
+
+    Both numbers are in kilowatt hours of the house's own use.  The meter's
+    import readings are not, and putting them here would compare a house
+    with a fiction.
+    """
     try:
         day_total = float(day_total)
-        profile_total = float(profile_total)
+        expected = float(expected)
     except (TypeError, ValueError):
         return
-    if profile_total <= 0 or day_total < 0:
+    if expected <= 0 or day_total < 0:
         return
-    ratio = day_total / profile_total
+    ratio = day_total / expected
     if not state["scale_seen"]:
         state["scale"] = ratio
     else:
@@ -134,24 +174,93 @@ def update_scale(state: dict[str, Any], day_total: float,
     state["days"] = state.get("days", 0) + 1
 
 
+def update_monthly(state: dict[str, Any],
+                   totals: dict[str, float]) -> None:
+    """The house's typical use in each calendar month.
+
+    ``totals`` maps a calendar month - "01" to "12" - to the typical daily
+    total for that month, in kWh.
+
+    This is what two years of history is for.  The inverter's own register
+    says how much this house uses in each calendar month, and it says
+    nothing about the *level* of a January against an August from a single
+    recent week.  A house that uses 21 kWh a day in January and 14 in
+    August needs a plan that knows the difference, and only a season of
+    history knows it.
+    """
+    for month, value in (totals or {}).items():
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            continue
+        if value <= 0:
+            continue
+        state["monthly"][str(month)] = value
+
+
 def load_forecast(state: dict[str, Any], slots: list[dict[str, Any]],
                   tz: Any, fallback_kwh: float = 0.35) -> list[float]:
-    """The predicted consumption for each slot, in kWh."""
+    """The predicted consumption for each slot, in kWh.
+
+    The profile says *when* the house uses energy; the month says *how
+    much*.  Both are in the same units - kilowatt hours of the house's own
+    use - so the day's total comes to the month's typical daily total.
+
+    The profile comes from the inverter's own register of house consumption,
+    which is the only place the house's use is measured hour by hour.  The
+    meter's readings would say what came off the grid, and when the battery
+    is charging that is mostly the battery.
+
+    The scale is a multiplier on top of that: a house that has started
+    using more than it used to is noticed and carried forward.
+    """
+    shape = profile_shape(state)
+    total = profile_total(state)
+    monthly = state.get("monthly") or {}
+    scale = _number(state.get("scale"), 1.0)
     out: list[float] = []
     for slot in slots or []:
         index = clock_slot(slot["start"], tz)
-        if state["load_seen"][index]:
-            value = state["load"][index]
+        month = slot["start"].astimezone(tz).strftime("%m")
+        level = _number(monthly.get(month), 0.0)
+        value = shape[index]
+        if value is None:
+            # No shape for this half hour yet. The month's daily total,
+            # spread evenly over the day, is the best guess there is.
+            value = (level / SLOTS_PER_DAY) if level > 0 else fallback_kwh
+            out.append(max(0.0, value * scale))
+            continue
+        if total > 0:
+            # The month knows the level; the profile says how it is spread
+            # across the day. The two are multiplied, and the day's total
+            # comes to the month's typical daily total.
+            factor = (level / total) * scale if level > 0 else scale
         else:
-            value = fallback_kwh
-        out.append(max(0.0, value * state["scale"]))
+            factor = scale
+        out.append(max(0.0, value * factor))
+    return out
+
+
+def profile_shape(state: dict[str, Any]) -> list[float | None]:
+    """The typical consumption in each half hour of the day.
+
+    A half hour the model has never seen is ``None``: it has no shape yet,
+    and making one up would be a fiction told with a number.
+    """
+    values = _numbers(state.get("load"))
+    seen = _numbers(state.get("load_seen"))
+    out: list[float | None] = []
+    for index in range(SLOTS_PER_DAY):
+        if index < len(values) and index < len(seen) and seen[index] > 0:
+            out.append(values[index])
+        else:
+            out.append(None)
     return out
 
 
 def profile_total(state: dict[str, Any]) -> float:
     """What the profile says a whole day adds up to."""
-    return sum(state["load"][slot] for slot in range(SLOTS_PER_DAY)
-               if state["load_seen"][slot])
+    return sum(value for value in profile_shape(state) if value is not None)
 
 
 # --- the forecast's accuracy -------------------------------------------------

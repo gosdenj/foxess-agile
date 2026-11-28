@@ -80,12 +80,21 @@ the standard library - no extra dependency and no separate service. The
 database is read, and only ever read.
 
 With a history configured, the learned model starts from real data instead of
-starting empty: the load profile is seeded with two years of actual use, and
-the array's collection factor is fitted per month rather than assumed for the
-year. It also gives the backtester something to run against.
+starting empty: the house's **seasonal level** - how much it uses on an
+ordinary January against an ordinary August - is taken from two years of
+actual use, and the array's collection factor is fitted per month rather than
+assumed for the year. It also gives the backtester something to run against.
 
-The history is **optional**. Without one, the integration learns from the
-meter's own readings and everything else works exactly the same.
+The history is **optional**. Without one, the integration learns the house's
+shape from the inverter's own hourly register and its level from the
+inverter's daily register, and everything else works exactly the same. The
+history is what makes the level *seasonal* rather than recent.
+
+Note that the house's shape never comes from the meter's import readings.
+They say what came off the grid, which when the battery is charging is mostly
+the battery, and not the house; the inverter's register of house consumption
+is the only place the house's own use is measured. See
+**[PLAN.md](PLAN.md)** §4.6.
 
 To look at a history before trusting it with anything:
 
@@ -244,6 +253,7 @@ produce the numbers in `docs/BACKTEST.md`:
 | `tools/backtest_run.py` | the backtest: the planner, the prices as they were, the house's own record |
 | `tools/reserve_compare.py` | what the reserve costs, and what the house's own rule costs |
 | `tools/check_load.py` | the reconstructed load, day by day, against the inverter's hourly register |
+| `tools/check_load_model.py` | which source of truth makes the forecast closest to the house, and what the wrong one costs |
 | `tools/check_export.py` | whether the plan's export is physically possible |
 | `tools/live_test.py` | the five live tests, against the inverter, with a restore after each |
 | `tools/history_report.py` | a look at a Supabase history before trusting it with anything |

@@ -1,0 +1,234 @@
+"""Tests for the learning loop: what the model is taught, and from what.
+
+The planner needs the house's own consumption.  The inverter's hourly
+register says how much the house used in each hour of the day; the meter's
+import readings say what came off the grid, and when the battery is
+charging from the grid that is mostly the battery and not the house.  These
+tests pin down which of the two the model is taught from, because getting it
+wrong is not a small mistake - it puts the house's power in the wrong
+hours, and the plan that follows cannot serve the house at all.
+
+The coordinator needs Home Assistant, so the stub in ``tests/ha_stub`` stands
+in for it.
+"""
+
+import asyncio
+import os
+import sys
+import unittest
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+sys.path.insert(0, os.path.join(HERE, "ha_stub"))
+sys.path.insert(0, ROOT)
+
+from tests._support import load_module  # noqa: E402
+
+coordinator_module = load_module("coordinator")
+learning = load_module("learning")
+
+TZ = ZoneInfo("Europe/London")
+LOADS_VARIABLE = "loads"
+PV_TOTAL_VARIABLE = "PVEnergyTotal"
+
+#: The hour the test's house uses most of its power in.
+BUSY_HOUR = 19
+
+
+class FakeHass:
+    """Just enough Home Assistant for the coordinator."""
+
+    def __init__(self):
+        self.data = {}
+
+    async def async_add_executor_job(self, target, *args):
+        """Run the blocking work, as the real thing does."""
+        return target(*args)
+
+    async def async_config_entry_update(self, entry, data=None, **kwargs):
+        """Take the new settings."""
+        return None
+
+
+class FakeEntry:
+    """A config entry with no secrets in it."""
+
+    def __init__(self, data=None):
+        self.data = dict(data or {})
+
+
+class FakeOctopus:
+    """An Octopus client that refuses to be used.
+
+    The meter's import readings are not the house's consumption, so the
+    learning loop must not ask for them.
+    """
+
+    def __init__(self):
+        self.tz = TZ
+        self.calls = []
+
+    def consumption(self, *args, **kwargs):
+        """Refuse: the meter is not the house."""
+        self.calls.append((args, kwargs))
+        raise AssertionError(
+            "the learning loop asked the meter for the house's consumption")
+
+
+class FakeFoxess:
+    """An inverter that has an hourly register and a daily one."""
+
+    def __init__(self, hours=None, daily=None):
+        self.hours = hours if hours is not None else {}
+        #: The daily register, a value for each day of the month.  A day with
+        #: nothing in it is zero, which is what the device reports for a
+        #: day it has no figures for.
+        self.daily = list(daily or [])
+        self.calls = []
+
+    def hourly_report(self, day, variables):
+        """The day's hourly report."""
+        self.calls.append(("hourly_report", day, tuple(variables)))
+        return {LOADS_VARIABLE: dict(self.hours),
+                PV_TOTAL_VARIABLE: {hour: 0.1 for hour in range(24)}}
+
+    def daily_report(self, when, variables):
+        """The month's daily report."""
+        self.calls.append(("daily_report", when, tuple(variables)))
+        days = {}
+        for day in range(1, when.day + 1):
+            if day <= len(self.daily):
+                days[day] = self.daily[day - 1]
+        return {LOADS_VARIABLE: days}
+
+
+def _hours():
+    """A day of the test house's own use, by hour."""
+    return {hour: (1.4 if hour == BUSY_HOUR else 0.4) for hour in range(24)}
+
+
+def _register(values):
+    """The daily register, one value for each day of the month."""
+    return list(values) + [0.0] * 31
+
+
+def _coordinator(hours=None, daily=None):
+    """A coordinator wired to the fakes above."""
+    entry = FakeEntry({"foxess_api_key": "key", "device_sn": "sn"})
+    coordinator = coordinator_module.FoxESSAgileCoordinator(FakeHass(), entry)
+    coordinator.octopus = FakeOctopus()
+    coordinator.foxess = FakeFoxess(hours, daily)
+    return coordinator
+
+
+class LearningSourceTest(unittest.TestCase):
+    """Where the model is taught from."""
+
+    def test_the_model_is_taught_the_house_and_not_the_grid(self):
+        """The inverter's hourly register is the source.
+
+        The meter's import readings are a picture of the inverter's own
+        charging schedule, not of the house, so they are not asked for.
+        """
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        asyncio.run(coordinator._async_learn_from_readings())
+
+        self.assertEqual(coordinator.octopus.calls, [])
+        # The busiest half hour of the test house.
+        busy = learning.clock_slot(
+            datetime(2026, 11, 27, BUSY_HOUR, 0, tzinfo=TZ), TZ)
+        self.assertAlmostEqual(coordinator.model["load"][busy], 0.7, places=3)
+        # And an ordinary one.
+        quiet = learning.clock_slot(
+            datetime(2026, 11, 27, 12, 0, tzinfo=TZ), TZ)
+        self.assertAlmostEqual(coordinator.model["load"][quiet], 0.2, places=3)
+
+    def test_the_hourly_report_is_asked_for_once(self):
+        """The device does not like being asked twice."""
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        asyncio.run(coordinator._async_learn_from_readings())
+        asked = [call for call in coordinator.foxess.calls
+                 if call[0] == "hourly_report"]
+        self.assertEqual(len(asked), 1)
+        self.assertIn(LOADS_VARIABLE, asked[0][2])
+        self.assertIn(PV_TOTAL_VARIABLE, asked[0][2])
+
+    def test_the_day_is_only_taught_once(self):
+        """The readings settle overnight, so yesterday is taught once."""
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        asyncio.run(coordinator._async_learn_from_readings())
+        first = list(coordinator.model["load"])
+        asyncio.run(coordinator._async_learn_from_readings())
+        self.assertEqual(coordinator.model["load"], first)
+
+
+class LearningLevelTest(unittest.TestCase):
+    """How much the house uses, and how the model measures itself."""
+
+    def test_the_day_is_measured_against_the_month(self):
+        """The scale is a day against the month's typical day.
+
+        The day comes from the inverter's daily register, which is the
+        house's own use, and the reference is the month's level.  Both are
+        in the same units; a meter's import reading is not.
+        """
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        asyncio.run(coordinator._async_learn_from_readings())
+        # The register's average for the month is the level.
+        self.assertAlmostEqual(coordinator.model["monthly"]["11"],
+                               18.4, places=3)
+        # The day was 18.4 against a level of 18.4.
+        self.assertAlmostEqual(coordinator.model["scale"], 1.0, places=3)
+
+    def test_a_month_the_history_does_not_know_is_filled_in(self):
+        """The inverter's register knows the month the history has not told."""
+        coordinator = _coordinator(_hours(), _register([18.4, 20.0, 16.0]))
+        asyncio.run(coordinator._async_learn_from_readings())
+        self.assertAlmostEqual(coordinator.model["monthly"]["11"],
+                               18.13, places=2)
+
+    def test_a_level_the_history_knows_is_left_alone(self):
+        """The history's two years beat the register's one month."""
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        coordinator.model["monthly"] = {"11": 20.8}
+        asyncio.run(coordinator._async_learn_from_readings())
+        self.assertAlmostEqual(coordinator.model["monthly"]["11"],
+                               20.8, places=3)
+
+    def test_the_forecast_adds_up_to_the_month(self):
+        """The day's forecast is the month's typical day.
+
+        This is the whole point of the units: the profile says when the
+        house uses energy and the month says how much, and the two are in
+        the same units - kilowatt hours of the house's own use.
+        """
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        asyncio.run(coordinator._async_learn_from_readings())
+        state = coordinator.model
+
+        slots = []
+        start = datetime(2026, 11, 27, 0, 0, tzinfo=TZ)
+        for index in range(48):
+            moment = start + timedelta(minutes=30 * index)
+            slots.append({"start": moment, "end": moment + timedelta(minutes=30)})
+        forecast = learning.load_forecast(state, slots, TZ)
+        self.assertAlmostEqual(sum(forecast), 18.4, places=3)
+
+    def test_the_forecast_follows_the_evening(self):
+        """The house's power is in the evening, and so is the forecast."""
+        coordinator = _coordinator(_hours(), _register([18.4] * 31))
+        asyncio.run(coordinator._async_learn_from_readings())
+        start = datetime(2026, 11, 27, 0, 0, tzinfo=TZ)
+        slots = [{"start": start + timedelta(minutes=30 * index)}
+                 for index in range(48)]
+        forecast = learning.load_forecast(coordinator.model, slots, TZ)
+        evening = forecast[2 * BUSY_HOUR]
+        midday = forecast[2 * 12]
+        self.assertGreater(evening, midday * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

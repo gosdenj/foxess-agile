@@ -6,8 +6,8 @@ nothing but the standard library - no extra dependency, no separate service.
 The history is an **optional** input to the integration. With a URL and a key
 configured, it seeds the learned model from two years of real data and gives
 the backtester something to run against. Without one, the integration learns
-from the meter's own readings as described in the learning model, and
-everything else works exactly the same.
+the house's level from the inverter's own registers as described in the
+learning model, and everything else works exactly the same.
 
 Nothing is ever written back. The database is read, and only read.
 """
@@ -146,16 +146,80 @@ class History:
         except (TypeError, ValueError):
             return 0.0
 
-    def daily(self, rows: list[dict[str, Any]], column: str) -> dict[str, float]:
-        """The daily total of a column, by date."""
+    def daily(self, rows: list[dict[str, Any]], column: str,
+              tz: Any = None) -> dict[str, float]:
+        """The daily total of a column, by date.
+
+        The date is the **local** date when a timezone is given.  A row
+        stamped 23:00 UTC is midnight in Britain in summer, and the energy
+        in it belongs to the day the house actually used it - so a table
+        that stamps its rows at local midnight has to be read in local time
+        or every summer row lands on the wrong day.
+        """
         out: dict[str, float] = {}
         for row in rows or []:
             moment = self._moment(row)
             if moment is None:
                 continue
-            key = moment.date().isoformat()
+            if tz is not None:
+                key = moment.astimezone(tz).date().isoformat()
+            else:
+                key = moment.date().isoformat()
             out[key] = out.get(key, 0.0) + self._number(row, column)
         return out
+
+    def granularity(self, rows: list[dict[str, Any]], tz: Any) -> str:
+        """Whether the rows are a day each or a half hour each.
+
+        A table of daily totals and a table of half-hourly readings are
+        read differently: one gives the house's *level* in each month, the
+        other gives the *shape* of a day.  Which it is can be told from the
+        rows themselves.
+        """
+        days: set[Any] = set()
+        counted = 0
+        for row in rows or []:
+            moment = self._moment(row)
+            if moment is None:
+                continue
+            counted += 1
+            days.add(moment.astimezone(tz).date())
+        if not days or not counted:
+            return "day"
+        per_day = counted / len(days)
+        return "half_hour" if per_day > 2 else "day"
+
+    def monthly_totals(self, rows: list[dict[str, Any]], column: str,
+                       tz: Any) -> dict[str, float]:
+        """The house's typical use in each calendar month, a day at a time.
+
+        The months are calendar months - "01" to "12" - and not particular
+        years, because the pattern repeats and two winters are better than
+        one.  Each month's own days are averaged first, so that a part
+        month in one year does not outweigh a whole one in another, and the
+        calendar months are then averaged across the years.
+
+        A day's rows are summed before the month is averaged, so the answer
+        is the same whether the table holds a day each or a half hour each.
+        """
+        per_day: dict[str, float] = {}
+        for row in rows or []:
+            moment = self._moment(row)
+            if moment is None:
+                continue
+            day = moment.astimezone(tz).date().isoformat()
+            per_day[day] = per_day.get(day, 0.0) + self._number(row, column)
+        per_month: dict[str, list[float]] = {}
+        for day, value in per_day.items():
+            per_month.setdefault(day[:7], []).append(value)
+        by_calendar: dict[str, list[float]] = {}
+        for stamp, values in per_month.items():
+            if not values:
+                continue
+            by_calendar.setdefault(stamp[5:7], []).append(
+                sum(values) / len(values))
+        return {month: sum(values) / len(values)
+                for month, values in by_calendar.items() if values}
 
     def half_hourly(self, rows: list[dict[str, Any]], column: str,
                     tz: Any) -> dict[tuple[str, int], float]:
@@ -183,25 +247,73 @@ class History:
              tz: Any) -> dict[str, Any]:
         """Fold a history into the learned model.
 
+        A table of daily totals and a table of half-hourly readings say
+        different things, and are folded in differently.
+
+        The seasonal level - how much this house uses on an ordinary January
+        against an ordinary August - comes from the history.  It is put in as
+        an average, so putting it in again with fresher rows is simply
+        better and nothing is lost.
+
+        The shape of a day - how much of it is used before breakfast and how
+        much after work - comes from the history too, when the history has
+        half-hourly readings.  That is folded in **once**: folding two years
+        of it in a second time would pull the profile back towards the past
+        and undo what the inverter's hourly register has since learned.
+
         The observations go in as they are, in date order, so the model's
         online update ends up reflecting the most recent two years rather
         than an average of all of them. The daily scale is set from the
-        overall totals rather than learned, because there is nothing to
-        learn it from.
+        recent days against the month's level, so the model knows whether
+        this house is using more or less than it used to.
         """
+        granularity = self.granularity(rows, tz)
+
+        # The monthly level, whatever the granularity.  This is an average
+        # that replaces the old one, so a re-seed is safe.
+        totals = self.monthly_totals(rows, self.consumption_column, tz)
+        if totals:
+            learning.update_monthly(state, totals)
+
+        if granularity == "day":
+            # A table of daily totals gives the house's *level* in each
+            # calendar month - how much this house uses on an ordinary
+            # January against an ordinary August.  No number of recent
+            # readings can tell you that, because recent readings are
+            # recent.
+            state["days"] = len(self.daily(rows, self.consumption_column, tz))
+            return state
+
+        if state.get("profile_seeded"):
+            # The shape has already been folded in, and the meter's readings
+            # have been keeping it up to date since.  Folding it in again
+            # would undo that, so only the level is refreshed.
+            return state
+
         observations = self.observations(rows, self.consumption_column, tz)
         learning.update_load(state, observations)
 
         days = sorted({observation["day"] for observation in observations})
         profile_total = learning.profile_total(state)
-        if profile_total > 0 and days:
-            # The most recent month is the one the scale should follow.
+        if days:
+            # The most recent days are the ones the scale should follow, and
+            # the scale is a day against a day: the month's typical use when
+            # the model knows it, and the profile's own total when it does
+            # not.
             recent = days[-31:]
             recent_total = sum(
                 observation["kwh"] for observation in observations
                 if observation["day"] in recent)
-            if recent_total > 0:
-                learning.update_scale(state, recent_total, profile_total)
+            daily_average = recent_total / len(recent)
+            try:
+                expected = float(state["monthly"].get(days[-1][5:7], 0.0))
+            except (TypeError, ValueError):
+                expected = 0.0
+            if expected <= 0:
+                expected = profile_total
+            if daily_average > 0 and expected > 0:
+                learning.update_scale(state, daily_average, expected)
+        state["profile_seeded"] = True
         state["days"] = len(days)
         return state
 

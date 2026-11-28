@@ -228,7 +228,7 @@ class SeedingTest(unittest.TestCase):
         stub = reader()
         rows = []
         for day in range(1, 29):
-            for hour in (8, 18):
+            for hour in range(8):
                 rows.append({
                     "recorded_at": f"2026-11-{day:02d}T{hour:02d}:00:00Z",
                     "consumption_kwh": 1.0,
@@ -237,6 +237,47 @@ class SeedingTest(unittest.TestCase):
         stub.seed(state, rows, TZ)
         self.assertEqual(state.get("days"), 28)
         self.assertGreater(learning.profile_total(state), 0.0)
+
+    def test_a_daily_history_becomes_the_monthly_totals(self):
+        """A table of daily totals gives the level, not the shape.
+
+        The house uses 21 kWh a day in January and 14 in August, and no
+        number of recent readings can tell you that - a meter's recent
+        readings are recent.  A table of daily totals can, and the load
+        forecast then divides the profile by the month's typical day.
+        """
+        stub = reader()
+        rows = []
+        for month in range(1, 13):
+            for day in range(1, 29):
+                rows.append({
+                    "recorded_at": f"2026-{month:02d}-{day:02d}T00:00:00Z",
+                    "consumption_kwh": 20.0 if month == 1 else 10.0,
+                })
+        state = learning.new_state()
+        stub.seed(state, rows, TZ)
+        self.assertAlmostEqual(state["monthly"]["01"], 20.0, places=3)
+        self.assertAlmostEqual(state["monthly"]["06"], 10.0, places=3)
+        self.assertEqual(len(state["monthly"]), 12)
+
+    def test_a_daily_history_does_not_touch_the_shape(self):
+        """The shape of a day is the meter's business, not the history's."""
+        stub = reader()
+        rows = [{"recorded_at": "2026-11-26T00:00:00Z",
+                 "consumption_kwh": 10.0}]
+        state = learning.new_state()
+        stub.seed(state, rows, TZ)
+        self.assertEqual(state["load_seen"], [0] * 48)
+        self.assertAlmostEqual(learning.profile_total(state), 0.0, places=3)
+
+    def test_the_granularity_is_told_from_the_rows(self):
+        """A day each, or a half hour each - the rows say which."""
+        stub = reader()
+        daily = [{"recorded_at": "2026-11-26T00:00:00Z"}]
+        half = [{"recorded_at": f"2026-11-26T{hour:02d}:00:00Z"}
+                for hour in range(12)]
+        self.assertEqual(stub.granularity(daily, TZ), "day")
+        self.assertEqual(stub.granularity(half, TZ), "half_hour")
 
     def test_an_empty_history_leaves_the_model_alone(self):
         stub = reader()
@@ -288,3 +329,55 @@ class MonthlyFactorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MonthlyTotalsTest(unittest.TestCase):
+    """The house's typical use in each calendar month."""
+
+    def test_the_months_are_calendar_months(self):
+        """The keys are "01" to "12", so the forecast can find them.
+
+        The forecast looks the month up by its number, so a table keyed by
+        year and month would never be found.
+        """
+        stub = reader()
+        rows = [{"recorded_at": "2026-01-15T00:00:00Z",
+                 "consumption_kwh": 20.0}]
+        totals = stub.monthly_totals(rows, "consumption_kwh", TZ)
+        self.assertEqual(list(totals), ["01"])
+        self.assertAlmostEqual(totals["01"], 20.0, places=3)
+
+    def test_two_years_are_averaged_together(self):
+        """Two winters are better than one.
+
+        The months are calendar months and not particular years, so the
+        pattern repeats: a January in 2025 and a January in 2026 are both
+        evidence about January.
+        """
+        stub = reader()
+        rows = [{"recorded_at": "2025-01-10T00:00:00Z",
+                 "consumption_kwh": 20.0},
+                {"recorded_at": "2026-01-10T00:00:00Z",
+                 "consumption_kwh": 24.0}]
+        totals = stub.monthly_totals(rows, "consumption_kwh", TZ)
+        self.assertAlmostEqual(totals["01"], 22.0, places=3)
+
+    def test_a_part_month_does_not_outweigh_a_whole_one(self):
+        """A month with one day in it is not the whole of that month.
+
+        Each month is averaged over its own days first, and the calendar
+        months are averaged over the years afterwards, so a part month in
+        one year cannot pull the average about.
+        """
+        stub = reader()
+        rows = [{"recorded_at": "2026-01-10T00:00:00Z",
+                 "consumption_kwh": 40.0},
+                {"recorded_at": "2025-01-10T00:00:00Z",
+                 "consumption_kwh": 10.0},
+                {"recorded_at": "2025-01-11T00:00:00Z",
+                 "consumption_kwh": 10.0},
+                {"recorded_at": "2025-01-12T00:00:00Z",
+                 "consumption_kwh": 10.0}]
+        totals = stub.monthly_totals(rows, "consumption_kwh", TZ)
+        # 2025's January averages 10; 2026's averages 40; January is 25.
+        self.assertAlmostEqual(totals["01"], 25.0, places=3)

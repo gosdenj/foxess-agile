@@ -29,6 +29,7 @@ from .const import (
     DEFAULT_HISTORY_CONSUMPTION_COLUMN,
     DEFAULT_HISTORY_PRODUCTION_COLUMN,
     DEFAULT_HISTORY_TIME_COLUMN,
+    HISTORY_REFRESH_DAYS,
     DEFAULT_INVERTER_KW,
     DEFAULT_MAX_SOC,
     DEFAULT_PERFORMANCE_RATIO,
@@ -41,7 +42,7 @@ from .const import (
     POLL_FOXESS,
     STORAGE_KEY,
 )
-from .foxess_api import FoxESS, FoxESSError
+from .foxess_api import FoxESS, FoxESSError, LOADS_VARIABLE, PV_TOTAL_VARIABLE
 from .history import History, HistoryError, factor_for_month, monthly_factors
 from .octopus_api import Octopus, OctopusError
 from .planner import apply_gate, evaluate_dump, next_action, plan
@@ -114,7 +115,10 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._history_factor_at: date | None = None
         self._history_factor: float | None = None
         self._history_factors: dict[str, float] = {}
+        self._history_seeded_at: datetime | None = None
         self._scheduler: dict[str, Any] = {}
+        self._registers_month: str = ""
+        self._registers: dict[str, Any] = {}
 
     # -- helpers ------------------------------------------------------------
 
@@ -191,20 +195,26 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self.learning_store.async_save(self.model)
 
     async def _async_seed_from_history(self) -> None:
-        """Seed the learned model from the house's own history, once.
+        """Seed the learned model from the house's own history.
 
         Two years of the house's own consumption is what makes the load
         profile *seasonal*: without it the model only knows the house as it
-        was this month.  The history is read once, at the start, and the
-        model's own updates take over from there - the meter's readings are
-        newer and better.
+        was this month.  The history is read at the start, and every so
+        often after that, so the pattern does not go stale - a month at a
+        time is enough, because the pattern is a season and not a day.
 
         A history that cannot be read is not a reason to stop: the model
-        learns from the meter instead, which is what it does anyway.
+        learns the house's level from the inverter's own register instead,
+        which is the same measurement.
         """
-        if not self.history.configured or self.model.get("days"):
+        if not self.history.configured:
             return
-        today = datetime.now(self.tz).date()
+        now = datetime.now(self.tz)
+        if self._history_seeded_at and \
+                now - self._history_seeded_at < timedelta(
+                    days=HISTORY_REFRESH_DAYS):
+            return
+        today = now.date()
         try:
             rows = await self.hass.async_add_executor_job(
                 self.history.fetch_all, today - timedelta(days=HISTORY_DAYS),
@@ -221,6 +231,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except (HistoryError, ValueError) as exc:
             _LOGGER.warning("the house's history could not be folded in: %s", exc)
             return
+        self._history_seeded_at = now
         await self._async_save_model()
         _LOGGER.info("the learned model was seeded from %s days of history",
                      self.model.get("days"))
@@ -251,7 +262,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not rows:
             return self._history_factor
         production = await self.hass.async_add_executor_job(
-            self.history.daily, rows, self.history.production_column)
+            self.history.daily, rows, self.history.production_column, self.tz)
         factors = await self.hass.async_add_executor_job(
             monthly_factors, production, poa)
         if not factors:
@@ -651,11 +662,79 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "slots": slots,
         }
 
-    async def _async_learn_from_readings(self) -> None:
-        """Fold yesterday's readings into the learned model.
+    async def _async_daily_registers(self, when: date) -> dict[str, Any]:
+        """The inverter's own daily registers for the month ``when`` is in.
 
-        The meter's readings for a day settle overnight, so the model is
-        taught about yesterday rather than about today, and only once.
+        The register is the device's own measurement of what the house used,
+        what the sun made and what the battery did.  It is kept for the
+        whole of the device's history, so it is the one record that does not
+        go stale: the hourly detail is only kept for a few weeks.
+
+        One call a month, because the report covers the whole month at once.
+        """
+        key = f"{when.year:04d}-{when.month:02d}"
+        if key != self._registers_month:
+            try:
+                report = await self.hass.async_add_executor_job(
+                    self.foxess.daily_report, when, [LOADS_VARIABLE])
+            except FoxESSError as exc:
+                _LOGGER.debug("the inverter's daily register could not be "
+                              "read: %s", exc)
+                return self._registers
+            self._registers = report
+            self._registers_month = key
+        return self._registers
+
+    async def _async_day_consumption(self, day: date) -> float:
+        """What the house used on a day, in kWh, from the inverter's register.
+
+        The daily register is the better total: the hourly report rounds
+        each hour to a tenth of a kilowatt hour and adds up to about 1.5
+        kilowatt hours a day below it.
+        """
+        report = await self._async_daily_registers(day)
+        values = report.get(LOADS_VARIABLE) or {}
+        try:
+            return float(values.get(day.day, 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _monthly_level(self, when: date) -> float:
+        """The house's typical use for a day of that month, in kWh."""
+        try:
+            return float((self.model.get("monthly") or {}).get(
+                when.strftime("%m"), 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    async def _async_fill_monthly_level(self, when: date) -> None:
+        """Fill in a month the history has not told the model about.
+
+        The inverter's own daily register knows how much the house used on
+        each day of this month.  That is the same measurement the history
+        holds for two years, so it is used for the months the history does
+        not cover - which means the level is known even without a history.
+        """
+        if when.strftime("%m") in (self.model.get("monthly") or {}):
+            return
+        report = await self._async_daily_registers(when)
+        values = report.get(LOADS_VARIABLE) or {}
+        days = [float(value) for day, value in values.items()
+                if day <= when.day and value > 0]
+        if not days:
+            return
+        learning.update_monthly(self.model,
+                                {when.strftime("%m"): sum(days) / len(days)})
+
+    async def _async_learn_from_readings(self) -> None:
+        """Fold yesterday into the learned model.
+
+        The house's own consumption is measured by the inverter, not by the
+        meter.  Its hourly register says how much the house used in each
+        hour of the day; the meter's import series says what came off the
+        grid, and when the battery is charging from the grid that is mostly
+        the battery and not the house at all.  The model is taught from the
+        inverter's register, and the meter's readings are left out of it.
 
         Without this the model never learns anything: the confidence score
         would stay at zero and the dump gate would hold every dump back for
@@ -667,36 +746,48 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.model.get("learned") == key:
             return
 
-        mpan = str(self.data.get("mpan") or "")
-        serial = str(self.data.get("meter_serial") or "")
-        if not mpan or not serial:
-            return
-
-        start = datetime.combine(yesterday, datetime.min.time(), self.tz)
-        end = start + timedelta(days=1)
         try:
-            readings = await self.hass.async_add_executor_job(
-                self.octopus.consumption, mpan, serial, start, end)
-        except OctopusError as exc:
-            _LOGGER.debug("the meter's readings could not be read: %s", exc)
+            report = await self.hass.async_add_executor_job(
+                self.foxess.hourly_report, yesterday,
+                [LOADS_VARIABLE, PV_TOTAL_VARIABLE])
+        except FoxESSError as exc:
+            _LOGGER.debug("the inverter's hourly report could not be read: %s",
+                          exc)
+            return
+        loads = report.get(LOADS_VARIABLE) or {}
+        actual = report.get(PV_TOTAL_VARIABLE) or {}
+        if not loads:
+            # The datalogger keeps about a month of hourly detail.  A day it
+            # has forgotten cannot be taught, and the model goes without it.
+            _LOGGER.debug("the inverter has no hourly detail for %s", key)
             return
 
-        observations = [
-            {"slot": learning.clock_slot(r["start"], self.tz), "kwh": r["kwh"]}
-            for r in readings
-        ]
-        if not observations:
-            return
+        observations = []
+        for hour, value in loads.items():
+            try:
+                half = float(value) / 2.0
+            except (TypeError, ValueError):
+                continue
+            observations.append({"slot": hour * 2, "kwh": half})
+            observations.append({"slot": hour * 2 + 1, "kwh": half})
         learning.update_load(self.model, observations)
-        day_total = sum(o["kwh"] for o in observations)
-        learning.update_scale(self.model, day_total,
-                              learning.profile_total(self.model))
+
+        # Any month the history has not told the model about, the inverter's
+        # own register can.
+        await self._async_fill_monthly_level(yesterday)
+
+        # How much the house used that day, against what it should have
+        # used: the month's level when the model knows it, and the profile's
+        # own total when it does not.
+        day_total = await self._async_day_consumption(yesterday)
+        if day_total <= 0:
+            day_total = sum(observation["kwh"] for observation in observations)
+        expected = self._monthly_level(yesterday) or learning.profile_total(
+            self.model)
+        learning.update_scale(self.model, day_total, expected)
 
         # What the sun actually did, against what was forecast for it.
         forecast = (self.model.get("pv_forecast") or {}).get(key) or {}
-        actual = await self.hass.async_add_executor_job(
-            self.foxess.hourly_pv, yesterday.year, yesterday.month,
-            yesterday.day)
         if forecast and actual:
             # The report gives the sun by the hour; the model wants the half
             # hour, so the hour's energy is shared between its two halves.

@@ -158,3 +158,48 @@ class HourlyReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DailyReportTest(unittest.TestCase):
+    """The device's own daily registers, for the house and the sun."""
+
+    def test_the_values_are_the_days_of_the_month(self):
+        """One value per day, positionally, from the first of the month."""
+        device = StubFoxESS({
+            "/op/v0/device/report/query": [
+                {"variable": foxess.LOADS_VARIABLE, "values": [18.4, 19.0]},
+                {"variable": foxess.PV_TOTAL_VARIABLE, "values": [1.0, 2.0]},
+            ],
+        })
+        report = device.daily_report(date(2026, 11, 1),
+                                     [foxess.LOADS_VARIABLE,
+                                      foxess.PV_TOTAL_VARIABLE])
+        self.assertEqual(report[foxess.LOADS_VARIABLE], {1: 18.4, 2: 19.0})
+        self.assertEqual(report[foxess.PV_TOTAL_VARIABLE], {1: 1.0, 2: 2.0})
+
+    def test_a_day_with_nothing_in_it_is_still_a_day(self):
+        """Zero is a measurement of nothing, and is kept as one.
+
+        The daily register is a total, not a shape, so a zero is left where
+        it is rather than being treated as a missing day.
+        """
+        device = StubFoxESS({
+            "/op/v0/device/report/query": [
+                {"variable": foxess.LOADS_VARIABLE, "values": [18.4, 0.0]},
+            ],
+        })
+        report = device.daily_report(date(2026, 11, 1),
+                                     [foxess.LOADS_VARIABLE])
+        self.assertEqual(report[foxess.LOADS_VARIABLE], {1: 18.4, 2: 0.0})
+
+    def test_the_report_asks_for_the_whole_month(self):
+        """The day field does not cut the month short."""
+        device = StubFoxESS({
+            "/op/v0/device/report/query": [
+                {"variable": foxess.LOADS_VARIABLE, "values": [1.0] * 30},
+            ],
+        })
+        device.daily_report(date(2026, 11, 1), [foxess.LOADS_VARIABLE])
+        body = device.calls[0]["body"]
+        self.assertEqual(body["dimension"], "month")
+        self.assertEqual(body["day"], 31)
