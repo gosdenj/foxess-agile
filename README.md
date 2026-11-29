@@ -206,8 +206,9 @@ type: custom:foxess-agile-card
 It shows the mode, the current import and export rates, the battery's state of
 charge, the plan for the day as a timeline of half hours or bands coloured by
 what the plan does, the dump decision and the reasoning behind it, the solar
-forecast for today and tomorrow, and the estimated saving. The buttons are
-**Plan now**, **Apply** and **Pause**.
+forecast for today and tomorrow, and the savings - what the plan is worth, and
+what the battery has actually earned this week, this month and this year. The
+buttons are **Plan now**, **Apply** and **Pause**.
 
 Every key is optional:
 
@@ -230,12 +231,71 @@ The card expects these entity ids, all of which the integration creates:
 | `sensor.foxess_agile_battery_soc` | the battery's state of charge |
 | `sensor.foxess_agile_pv_forecast_today` | the sunlight forecast for today |
 | `sensor.foxess_agile_pv_forecast_tomorrow` | the sunlight forecast for tomorrow |
-| `sensor.foxess_agile_estimated_saving` | what the plan is worth |
+| `sensor.foxess_agile_estimated_saving` | what the plan is worth against doing nothing |
+| `sensor.foxess_agile_total_saving` | what the battery has actually earned, running total |
+| `sensor.foxess_agile_daily_saving` | what the battery earned on the last day that settled |
+| `sensor.foxess_agile_saving_this_week` | what it has earned this week |
+| `sensor.foxess_agile_saving_this_month` | what it has earned this month |
+| `sensor.foxess_agile_saving_this_year` | what it has earned this year |
 | `sensor.foxess_agile_plan_state` | the mode, and the plan's slots |
 | `sensor.foxess_agile_active_tariff` | the tariff the house is on |
 
 The card finds them by name as well as by id, so it keeps working if Home
 Assistant ever names them differently.
+
+## The savings
+
+Two numbers, and they are not the same thing.
+
+**The projected saving** is what the plan on screen is worth against doing
+nothing. It is available at once and it moves as the plan moves.
+
+**The realised saving** is what the battery actually earned. It is the
+difference between two bills for the same day: what the house would have paid
+with no battery at all, and what it actually paid. Both are measured over the
+same hours, at the same prices, and both include the sun the house made and
+sold. It settles a day or two later, because the meter's own readings arrive
+late, and it can be negative - a battery that filled at the wrong price and
+emptied at a worse one lost money that day.
+
+The realised saving is kept as a running total in
+`sensor.foxess_agile_total_saving`, which is a `total` rather than a
+`total_increasing` for exactly that reason: it goes up and down, and a
+counter that cannot go down is a counter that is not telling the truth.
+
+### Charting them
+
+Home Assistant's own **statistics graph** card does the work, and nothing
+needs installing. The running total as a line:
+
+```yaml
+type: statistics-graph
+title: Savings
+chart_type: line
+stat_types: [sum]
+period: month
+entities:
+  - sensor.foxess_agile_total_saving
+```
+
+The same thing as a bar for each day - what the battery earned, and what it
+lost:
+
+```yaml
+type: statistics-graph
+title: Savings by day
+chart_type: bar
+stat_types: [change]
+period: month
+entities:
+  - sensor.foxess_agile_total_saving
+```
+
+The card's period selector gives the week, the month and the year views, and
+the recorder keeps hourly statistics for years, so the history is a long one.
+If you want a chart that groups by calendar week or month, or that plots the
+daily bars, the **Statistics Graph Chart Card** from HACS does that too -
+it is the same data with a different set of options.
 
 ## Safety
 

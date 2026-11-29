@@ -114,13 +114,28 @@
         "name": "Planned export revenue"
       },
       "estimated_saving": {
-        "name": "Estimated saving"
+        "name": "Projected saving"
       },
       "plan_state": {
         "name": "Plan state"
       },
       "active_tariff": {
         "name": "Tariff"
+      },
+      "total_saving": {
+        "name": "Total saving"
+      },
+      "daily_saving": {
+        "name": "Daily saving"
+      },
+      "saving_this_week": {
+        "name": "Saving this week"
+      },
+      "saving_this_month": {
+        "name": "Saving this month"
+      },
+      "saving_this_year": {
+        "name": "Saving this year"
       }
     },
     "switch": {

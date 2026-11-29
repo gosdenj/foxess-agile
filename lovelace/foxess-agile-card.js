@@ -34,6 +34,9 @@ const DEFAULT_ENTITIES = {
   pv_today: "sensor.foxess_agile_pv_forecast_today",
   pv_tomorrow: "sensor.foxess_agile_pv_forecast_tomorrow",
   estimated_saving: "sensor.foxess_agile_estimated_saving",
+  saving_week: "sensor.foxess_agile_saving_this_week",
+  saving_month: "sensor.foxess_agile_saving_this_month",
+  saving_year: "sensor.foxess_agile_saving_this_year",
   plan_state: "sensor.foxess_agile_plan_state",
   active_tariff: "sensor.foxess_agile_active_tariff",
 };
@@ -105,7 +108,13 @@ function formatPence(value) {
 /** Pence as pounds, or a dash. */
 function formatPounds(pence) {
   const number = toNumber(pence);
-  return number === null ? "—" : `£${(number / 100).toFixed(2)}`;
+  if (number === null) {
+    return "—";
+  }
+  // A loss is a loss: the sign goes in front of the pound sign, not behind
+  // the number, where it reads as a typo.
+  const sign = number < 0 ? "-" : "";
+  return `${sign}£${(Math.abs(number) / 100).toFixed(2)}`;
 }
 
 /** A number with a fixed number of decimals, or a dash. */
@@ -434,6 +443,11 @@ ha-card {
 
 .agile-forecast-item {
   flex: 1 1 120px;
+}
+
+/* Four items rather than two, so they are narrower and fit on one line. */
+.agile-savings .agile-forecast-item {
+  flex: 1 1 88px;
 }
 
 .agile-buttons {
@@ -972,6 +986,7 @@ class FoxESSAgileCard extends HTMLElement {
     parts.push(this._renderTimeline());
     parts.push(this._renderDump());
     parts.push(this._renderForecast());
+    parts.push(this._renderSavings());
     parts.push(this._renderButtons(mode));
     return parts.join("");
   }
@@ -1213,7 +1228,6 @@ class FoxESSAgileCard extends HTMLElement {
   _renderForecast() {
     const today = this._number(this._entity("pv_today"));
     const tomorrow = this._number(this._entity("pv_tomorrow"));
-    const saving = this._number(this._entity("estimated_saving"));
 
     return `
       <div class="agile-section-title">Solar</div>
@@ -1226,11 +1240,47 @@ class FoxESSAgileCard extends HTMLElement {
           <span class="agile-label">Tomorrow</span>
           <span class="agile-value">${escapeHtml(formatNumber(tomorrow, 2))} kWh</span>
         </div>
+      </div>
+    `;
+  }
+
+  /**
+   * The savings: what the plan says it is worth, and what the battery has
+   * actually earned.
+   *
+   * The two are not the same and they are not meant to be.  The projected
+   * figure is today's plan against doing nothing, and it moves as the plan
+   * moves.  The realised figure is what the battery actually earned, worked
+   * out from the meter's own readings a day or two later, and it does not
+   * move at all - except when the day it is about has settled.
+   */
+  _renderSavings() {
+    const projected = this._number(this._entity("estimated_saving"));
+    const week = this._number(this._entity("saving_week"));
+    const month = this._number(this._entity("saving_month"));
+    const year = this._number(this._entity("saving_year"));
+
+    return `
+      <div class="agile-section-title">Savings</div>
+      <div class="agile-forecast agile-savings">
         <div class="agile-forecast-item">
-          <span class="agile-label">Saving</span>
-          <span class="agile-value">${escapeHtml(formatPounds(saving))}</span>
+          <span class="agile-label">Projected</span>
+          <span class="agile-value">${escapeHtml(formatPounds(projected))}</span>
+        </div>
+        <div class="agile-forecast-item">
+          <span class="agile-label">This week</span>
+          <span class="agile-value">${escapeHtml(formatPounds(week))}</span>
+        </div>
+        <div class="agile-forecast-item">
+          <span class="agile-label">This month</span>
+          <span class="agile-value">${escapeHtml(formatPounds(month))}</span>
+        </div>
+        <div class="agile-forecast-item">
+          <span class="agile-label">This year</span>
+          <span class="agile-value">${escapeHtml(formatPounds(year))}</span>
         </div>
       </div>
+      <div class="agile-note">Realised: what the battery has actually earned, settled once the meter has been read.</div>
     `;
   }
 

@@ -170,24 +170,70 @@ def read_config(path: pathlib.Path) -> dict:
     }
 
 
-async def run_coordinator(entry_data: dict, tariffs: dict | None = None) -> dict:
+class MemoryStore:
+    """A store that keeps the model in memory.
+
+    Home Assistant's own store writes the model to disk and reads it back at
+    the start of every cycle.  The stub of Home Assistant that the mockup
+    runs against does not, so the model would be forgotten between cycles
+    and the saving's history would start again every time.
+    """
+
+    def __init__(self) -> None:
+        self.data: Any = None
+
+    async def async_load(self) -> Any:
+        """The model, as it was last saved."""
+        return self.data
+
+    async def async_save(self, data: Any) -> None:
+        """Keep the model."""
+        self.data = json.loads(json.dumps(data, default=str))
+
+
+async def run_coordinator(entry_data: dict, tariffs: dict | None = None,
+                          cycles: int = 1) -> dict:
     """Run a real cycle of the coordinator, and return its data.
 
     The cycle is run twice: the second one is the one that used to fail,
     because a name the coordinator needed was only reached on the second
     pass.  If that name is ever missing again, the mockup says so.
+
+    More than one cycle settles more of the saving's history: the first
+    cycle settles a few days, and the next ones settle the rest, which is
+    what an installation does over its first hour.
     """
     hass = FakeHass()
     entry = FakeEntry(entry_data)
     coordinator = FoxESSAgileCoordinator(hass, entry)
+    coordinator.learning_store = MemoryStore()
     if tariffs:
         coordinator.octopus = TariffOverride(coordinator.octopus, tariffs)
     data = await coordinator._async_update_data()
-    second = await coordinator._async_update_data()
-    if second.get("state") == "error":
-        raise SystemExit("The second cycle failed: "
-                         + str(second.get("last_error")))
+    for _ in range(max(0, cycles - 1)):
+        data = await coordinator._async_update_data()
+        if data.get("state") == "error":
+            raise SystemExit("A cycle failed: " + str(data.get("last_error")))
     return data
+
+
+def meter_details(credentials: dict) -> dict:
+    """The meter points on the account, for the day's readings."""
+    spec = importlib.util.spec_from_file_location(
+        "octopus_api_module", str(ROOT / "custom_components" / "foxess_agile"
+                                  / "octopus_api.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    client = module.Octopus(api_key=credentials["octopus_api_key"],
+                             account_number=credentials["account_number"],
+                             region="H")
+    points = client.meter_points()
+    return {
+        "mpan": points.get("mpan", ""),
+        "meter_serial": points.get("meter_serial", ""),
+        "export_mpan": points.get("export_mpan", ""),
+        "export_meter_serial": points.get("export_meter_serial", ""),
+    }
 
 
 def build_states(data: dict) -> dict:
@@ -409,16 +455,19 @@ def main() -> int:
             raise SystemExit("No states were found in " + str(given) + ".")
     else:
         credentials = read_config(pathlib.Path(args.config))
-        entry_data = {**credentials, **HOUSE_SETTINGS,
-                      "mode": MODE_DRY_RUN}
+        entry_data = {**credentials, **meter_details(credentials),
+                      **HOUSE_SETTINGS, "mode": MODE_DRY_RUN}
         for name, tariffs in TARIFFS.items():
             print(f"Running the coordinator against the live inverter and "
                   f"account, on the {name} prices (dry run: nothing is "
                   f"written) ...")
-            data = asyncio.run(run_coordinator(entry_data, tariffs))
+            data = asyncio.run(run_coordinator(entry_data, tariffs, cycles=12))
             print("  the plan has "
                   + str(len((data.get("plan") or {}).get("slots") or []))
                   + " slots; the state is: " + str(data.get("state")))
+            print("  the saving has settled for "
+                  + str(data.get("saving_days")) + " days, worth "
+                  + str(data.get("total_saving_p")) + "p")
             states = build_states(data)
             states_by_tariff[name] = states
             (out / f"states-{name}.json").write_text(

@@ -36,6 +36,7 @@ from custom_components.foxess_agile.const import DOMAIN  # noqa: E402
 from custom_components.foxess_agile.writer import WriteError  # noqa: E402
 
 from homeassistant.config_entries import ConfigEntry  # noqa: E402
+from homeassistant.components.sensor import SensorStateClass  # noqa: E402
 from homeassistant.exceptions import HomeAssistantError  # noqa: E402
 
 STRINGS = os.path.join(ROOT, "custom_components", "foxess_agile", "strings.json")
@@ -130,6 +131,10 @@ DATA = {
     "estimated_saving_p": 12.34, "next_action": "charge at 2.5 kW",
     "next_action_at": "2026-11-27T18:00:00+00:00",
     "import_price": 12.3, "export_price": 0.0,
+    "total_saving_p": 664.7, "saving_day_p": -13.5,
+    "saving_week_p": 91.2, "saving_month_p": 664.7,
+    "saving_year_p": 664.7, "saving_days": 29,
+    "saving_last_day": "2026-11-27",
     "properties": {"enable": True},
     "max_group_count": 10, "last_write": "2026-11-27T17:00:00+00:00",
     "last_write_ok": True,
@@ -177,9 +182,9 @@ class SensorTest(unittest.TestCase):
         self.values = _values(self.entities)
         self.attributes = _attributes(self.entities)
 
-    def test_there_are_thirteen_sensors_with_no_colliding_ids(self):
+    def test_there_are_eighteen_sensors_with_no_colliding_ids(self):
         """Every reading has its own name."""
-        self.assertEqual(len(self.entities), 13)
+        self.assertEqual(len(self.entities), 18)
         ids = [e.entity_id for e in self.entities]
         self.assertEqual(len(set(ids)), len(ids))
         for entity in self.entities:
@@ -247,6 +252,34 @@ class SensorTest(unittest.TestCase):
                          {"export_kwh": 1.234})
         self.assertEqual(self.values["estimated_saving"], 12.34)
 
+    def test_the_savings_are_shown_as_pence(self):
+        """The projected saving, and the realised ones."""
+        self.assertEqual(self.values["estimated_saving"], 12.34)
+        self.assertEqual(self.values["total_saving"], 664.7)
+        self.assertEqual(self.values["daily_saving"], -13.5)
+        self.assertEqual(self.values["saving_this_week"], 91.2)
+        self.assertEqual(self.values["saving_this_month"], 664.7)
+        self.assertEqual(self.values["saving_this_year"], 664.7)
+        self.assertEqual(self.attributes["total_saving"],
+                         {"days": 29, "last_day": "2026-11-27"})
+
+    def test_the_running_total_is_a_counter_that_may_go_down(self):
+        """A saving that can be negative needs a total, not a total_increasing.
+
+        A day the battery filled at the wrong price and emptied at a worse one
+        was a loss.  A counter that only goes up would either refuse to show
+        the loss or treat it as a reset, and either way the running total
+        would stop being the truth.
+        """
+        description = [d for d in sensor.SENSORS
+                       if d.key == "total_saving"][0]
+        self.assertEqual(description.state_class, SensorStateClass.TOTAL)
+        for key in ("estimated_saving", "daily_saving", "saving_this_week",
+                    "saving_this_month", "saving_this_year"):
+            measurement = [d for d in sensor.SENSORS if d.key == key][0]
+            self.assertEqual(measurement.state_class,
+                             SensorStateClass.MEASUREMENT)
+
     def test_the_tariff_is_shown_with_the_export_tariff_and_the_region(self):
         """Which tariff the house is on, and where it is."""
         self.assertEqual(self.values["active_tariff"], "E-1R-AGILE-24-10-01-H")
@@ -308,7 +341,7 @@ class MissingDataTest(unittest.TestCase):
         entities = _sensors(FakeCoordinator({"state": "ok"}))
         values = _values(entities)
         unknown = [key for key, value in values.items() if value is None]
-        self.assertEqual(len(unknown), 12)
+        self.assertEqual(len(unknown), 17)
         self.assertEqual([key for key, value in values.items()
                           if value is not None], ["plan_state"])
         self.assertNotIn(0, values.values())

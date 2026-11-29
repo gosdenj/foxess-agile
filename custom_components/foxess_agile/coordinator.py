@@ -12,7 +12,7 @@ readings arrive days after the half hour they describe.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -20,6 +20,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from . import learning
+from . import savings
 from .const import (
     DEFAULT_ARRAY_KWP,
     DEFAULT_AZIMUTH,
@@ -44,9 +45,15 @@ from .const import (
     PV_REPORT_INTERVAL,
     STORAGE_KEY,
 )
-from .foxess_api import FoxESS, FoxESSError, LOADS_VARIABLE, PV_TOTAL_VARIABLE
+from .foxess_api import (
+    FoxESS,
+    FoxESSError,
+    GRID_VARIABLE,
+    LOADS_VARIABLE,
+    PV_TOTAL_VARIABLE,
+)
 from .history import History, HistoryError, factor_for_month, monthly_factors
-from .octopus_api import Octopus, OctopusError
+from .octopus_api import Octopus, OctopusError, band_rate
 from .planner import apply_gate, evaluate_dump, next_action, plan
 from .solar import Solar, SolarError
 from .tariffs import build_slots, priced, summarise
@@ -74,6 +81,26 @@ PROFILE_SOURCE = "inverter"
 #: enough for the shape to have settled, and the rest is learned day by
 #: day after that.
 PROFILE_BACKFILL_DAYS = 14
+
+
+#: How many days of the inverter's hourly record are settled on the first
+#: run, so the running totals start with a history rather than with nothing.
+SAVINGS_BACKFILL_DAYS = 28
+
+#: How far the meter's readings and the inverter's own register may differ
+#: before the day is left alone.  They are two measurements of the same
+#: thing, so they should be close.
+SAVINGS_AGREEMENT = 0.25
+
+#: How many hours of a day have to be measurable before the day can be
+#: settled.  A day with a reading missing from every hour is a day whose
+#: readings have not arrived.
+SAVINGS_MINIMUM_HOURS = 20
+
+#: How many days are settled in one cycle.  A cycle has to be quick - the
+#: poll runs every five minutes and Home Assistant does not wait for ever -
+#: so the history is settled a few days at a time.
+SAVINGS_PER_CYCLE = 3
 
 
 class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -187,6 +214,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._async_learn_from_readings()
             await self._async_judge_the_dump(
                 (datetime.now(self.tz).date() - timedelta(days=1)).isoformat())
+            await self._async_settle_savings(data)
             await self._async_read_device(data)
             await self._async_make_plan(data)
             await self._async_maybe_write(data)
@@ -398,6 +426,14 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         result = await self.hass.async_add_executor_job(
             plan, priced_slots, load, pv, soc_kwh, self.capacity, self._settings())
 
+        # What the plan is worth against doing nothing.  The baseline is the
+        # same house without a battery, measured with the forecast, so the
+        # number moves with the plan instead of standing still.
+        data["estimated_saving_p"] = round(savings.projected_saving(
+            [float(slot.get("import_p") or 0.0) for slot in priced_slots],
+            [float(slot.get("export_p") or 0.0) for slot in priced_slots],
+            load, pv, float(result.get("cost_p") or 0.0)), 1)
+
         # The surplus is the surplus at the hours the plan wants to dump, not
         # over the whole day. A sunny morning does not make a cloudy export
         # window safe, and a day with no export window at all has no surplus
@@ -418,8 +454,6 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["plan"] = result
         data["dump"] = dump
         data["confidence"] = confidence
-        data["estimated_saving_p"] = round(
-            max(0.0, -(result.get("cost_p", 0.0))), 1)
 
         self._remember_dump(result, dump)
 
@@ -922,6 +956,235 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.model["dump_pending"] = None
         await self._async_save_model()
 
+    # -- the savings -----------------------------------------------------------
+
+    async def _async_settle_savings(self, data: dict[str, Any]) -> None:
+        """Settle the days the meter has readings for, and keep the totals.
+
+        The meter's readings arrive a day or two late, so a day is settled
+        after the fact.  What is settled is kept, and the running totals are
+        worked out from what has been kept.
+
+        The routine only does work when there is something to do: a day
+        that has settled is never settled again, and a day that cannot be
+        settled is left alone for a while rather than tried every five
+        minutes.  On the first run the whole of the inverter's hourly record
+        is settled, a few days at a time, so the running totals start with a
+        history rather than with nothing.
+        """
+        today = datetime.now(self.tz).date()
+        now = datetime.now(self.tz)
+        record = self.model.setdefault("savings", {})
+        days = record.setdefault("days", {})
+        attempted = record.setdefault("attempted", {})
+        candidates = self._candidate_days(days, attempted, today, now)
+        changed = False
+        for day in candidates[:SAVINGS_PER_CYCLE]:
+            attempted[day.isoformat()] = now.isoformat()
+            changed = True
+            try:
+                figure = await self._async_settle_day(
+                    day, data.get("tariffs") or {})
+            except (FoxESSError, OctopusError) as exc:
+                _LOGGER.debug("the saving for %s could not be settled: %s",
+                               day.isoformat(), exc)
+                continue
+            if figure is None:
+                continue
+            days[day.isoformat()] = figure
+            attempted.pop(day.isoformat(), None)
+            changed = True
+            _LOGGER.info("the saving for %s settled at %.1fp", day, figure)
+        if changed:
+            self._forget_old_attempts(attempted, now)
+            await self._async_save_model()
+        self._publish_savings(data, days, today)
+
+    def _candidate_days(self, days: dict[str, float],
+                        attempted: dict[str, str], today: date,
+                        now: datetime) -> list[date]:
+        """The days that might be ready to be settled, most recent first.
+
+        The whole of the inverter's hourly record is looked at, so the
+        running totals can start with a history rather than with nothing.
+        The days that have already settled are left out, and a day that has
+        been tried and failed is left alone for an hour rather than tried
+        every five minutes.
+        """
+        out = []
+        for back in range(SAVINGS_BACKFILL_DAYS, 0, -1):
+            day = today - timedelta(days=back)
+            if day.isoformat() in days:
+                continue
+            if self._tried_recently(attempted, day, now):
+                continue
+            out.append(day)
+        out.reverse()
+        return out
+
+    def _tried_recently(self, attempted: dict[str, str], day: date,
+                         now: datetime) -> bool:
+        """Whether a day has been tried and failed within the last hour."""
+        stamp = attempted.get(day.isoformat())
+        if not stamp:
+            return False
+        try:
+            when = datetime.fromisoformat(stamp)
+        except (TypeError, ValueError):
+            return False
+        return now - when < timedelta(hours=1)
+
+    def _forget_old_attempts(self, attempted: dict[str, str],
+                              now: datetime) -> None:
+        """Keep the record of attempts small."""
+        for day, stamp in list(attempted.items()):
+            try:
+                when = datetime.fromisoformat(stamp)
+            except (TypeError, ValueError):
+                attempted.pop(day, None)
+                continue
+            if now - when > timedelta(days=7):
+                attempted.pop(day, None)
+
+    async def _async_settle_day(self, day: date,
+                                 tariffs: dict[str, Any]) -> float | None:
+        """The saving of one day, measured, or None when it cannot be.
+
+        The day is measured over hours: what the house used and what the sun
+        made come from the inverter, what came off the grid and what went
+        back to it come from the meter, and the prices come from Octopus.
+
+        Only the hours that can be measured are used - an hour with no price,
+        or with no reading from the meter, is left out of both sides of the
+        comparison rather than counted as a zero.
+        """
+        report = await self.hass.async_add_executor_job(
+            self.foxess.hourly_report, day,
+            [LOADS_VARIABLE, PV_TOTAL_VARIABLE])
+        loads = report.get(LOADS_VARIABLE) or {}
+        pv = report.get(PV_TOTAL_VARIABLE) or {}
+        if not loads:
+            # The datalogger has forgotten this day.
+            return None
+        daily = await self.hass.async_add_executor_job(
+            self.foxess.daily_report, day, [GRID_VARIABLE, LOADS_VARIABLE])
+        if not self._agrees(daily, LOADS_VARIABLE, sum(loads.values()), day):
+            return None
+        import_series, export_series = await self._async_day_prices(day, tariffs)
+        if not import_series:
+            return None
+
+        metered = await self._async_day_readings(day, "import")
+        exported = await self._async_day_readings(day, "export")
+        if not metered:
+            return None
+        if not self._agrees(daily, GRID_VARIABLE, sum(metered.values()), day):
+            # The meter and the inverter do not agree about the grid.  One of
+            # them is wrong, and a saving worked out from the wrong one is
+            # worse than no saving at all.
+            _LOGGER.debug("the meter and the inverter disagree about %s",
+                           day.isoformat())
+            return None
+
+        hours = []
+        for hour in range(24):
+            if hour not in metered:
+                continue
+            # The hour on the local clock, which is the clock the prices
+            # are settled on.
+            start = datetime(day.year, day.month, day.day, hour, tzinfo=self.tz)
+            price_in = band_rate(import_series, start)
+            price_out = band_rate(export_series, start)
+            if price_in is None or price_out is None:
+                continue
+            hours.append({
+                "import_p": price_in,
+                "export_p": price_out,
+                "load": float(loads.get(hour) or 0.0),
+                "pv": float(pv.get(hour) or 0.0),
+                "imported": float(metered.get(hour) or 0.0),
+                "exported": float(exported.get(hour) or 0.0),
+            })
+        if len(hours) < SAVINGS_MINIMUM_HOURS:
+            _LOGGER.debug("only %s of the hours of %s could be measured",
+                           len(hours), day.isoformat())
+            return None
+        return savings.settled_saving(hours)
+
+    async def _async_day_readings(self, day: date,
+                                   direction: str) -> dict[int, float]:
+        """The meter's readings for one day, by the hour of the local clock."""
+        start = self._day_start(day)
+        end = datetime.combine(day + timedelta(days=1), time(0, 0),
+                                tzinfo=self.tz)
+        if direction == "export":
+            mpan = str(self.data.get("export_mpan") or "")
+            serial = str(self.data.get("export_meter_serial") or "")
+        else:
+            mpan = str(self.data.get("mpan") or "")
+            serial = str(self.data.get("meter_serial") or "")
+        readings = await self.hass.async_add_executor_job(
+            self.octopus.consumption, mpan, serial, start, end, direction)
+        return _by_hour(readings, self.tz)
+
+    def _agrees(self, daily: dict[str, Any], variable: str, measured: float,
+                day: date) -> bool:
+        """Whether two measurements of the same thing are close enough.
+
+        The inverter's own daily register and its hourly report are two
+        measurements of the same day, and the meter is a third.  When they
+        disagree the day is left alone: a saving worked out from figures
+        that do not agree is worse than no saving at all.
+        """
+        values = daily.get(variable) or {}
+        try:
+            expected = float(values.get(day.day) or 0.0)
+        except (TypeError, ValueError):
+            expected = 0.0
+        if expected <= 0.0:
+            # Nothing to compare with, so nothing to disagree about.
+            return True
+        return abs(measured - expected) <= SAVINGS_AGREEMENT * expected
+
+    async def _async_day_prices(self, day: date,
+                                tariffs: dict[str, Any]) -> tuple[list[dict], list[dict]]:
+        """The import and export prices for a day, as they were published."""
+        start = self._day_start(day)
+        end = datetime.combine(day + timedelta(days=1), time(0, 0),
+                                tzinfo=self.tz)
+        out: list[list[dict]] = []
+        for kind in ("import", "export"):
+            product = tariffs.get(f"{kind}_product")
+            tariff = tariffs.get(kind)
+            series: list[dict] = []
+            if product and tariff:
+                series = await self.hass.async_add_executor_job(
+                    self.octopus.rate_series, product, tariff, start, end)
+            out.append(series)
+        return out[0], out[1]
+
+    def _day_start(self, day: date) -> datetime:
+        """The moment a local day begins.
+
+        The local clock is the clock the prices are settled on, so the day's
+        hours are the local hours.  On a clock-change day there are 23 or 25
+        of them, and the day's end is the next local midnight rather than
+        twenty-four hours later.
+        """
+        return datetime(day.year, day.month, day.day, tzinfo=self.tz)
+
+    def _publish_savings(self, data: dict[str, Any], days: dict[str, float],
+                         today: date) -> None:
+        """Put the running totals into the data."""
+        totals = savings.period_totals(days, today)
+        data["saving_day_p"] = round(totals["day"], 1)
+        data["saving_week_p"] = round(totals["week"], 1)
+        data["saving_month_p"] = round(totals["month"], 1)
+        data["saving_year_p"] = round(totals["year"], 1)
+        data["total_saving_p"] = round(totals["total"], 1)
+        data["saving_days"] = len(days)
+        data["saving_last_day"] = max(days) if days else None
+
     async def _async_record_forecast(self) -> None:
         """Keep the forecast, so tomorrow it can be judged against reality.
 
@@ -952,6 +1215,26 @@ def describe_slot(slot: dict[str, Any]) -> str:
     """A slot's action in words."""
     from .planner import describe
     return describe(slot)
+
+
+def _by_hour(readings: list[dict], tz: Any) -> dict[int, float]:
+    """The meter's readings, bucketed by the hour of the local clock.
+
+    The inverter's report is by the hour, so the meter's half hours are put
+    into the same buckets.  The prices are settled on the local clock too,
+    so the hour is the local one.
+    """
+    out: dict[int, float] = {}
+    for reading in readings or []:
+        start = reading.get("start")
+        if not start:
+            continue
+        try:
+            hour = start.astimezone(tz).hour
+        except (AttributeError, ValueError):
+            continue
+        out[hour] = out.get(hour, 0.0) + float(reading.get("kwh") or 0.0)
+    return out
 
 
 __all__ = ["FoxESSAgileCoordinator", "PLAN_HORIZON"]

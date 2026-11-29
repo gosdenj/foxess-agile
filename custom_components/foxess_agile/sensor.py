@@ -176,6 +176,45 @@ def _estimated_saving(data: dict[str, Any]) -> Any:
     return data.get("estimated_saving_p")
 
 
+def _total_saving(data: dict[str, Any]) -> Any:
+    """What the battery has earned since it started keeping count.
+
+    This is a running total, and it goes up and down: a day the battery
+    filled at the wrong price and emptied at a worse one was a loss, and a
+    counter that cannot go down is a counter that is not telling the truth.
+    It is a ``total`` rather than a ``total_increasing`` for that reason.
+    """
+    return data.get("total_saving_p")
+
+
+def _total_saving_attributes(data: dict[str, Any]) -> dict[str, Any]:
+    """How much history the running total is built from."""
+    return {
+        "days": data.get("saving_days"),
+        "last_day": data.get("saving_last_day"),
+    }
+
+
+def _daily_saving(data: dict[str, Any]) -> Any:
+    """What the battery earned on the last day that has settled."""
+    return data.get("saving_day_p")
+
+
+def _saving_week(data: dict[str, Any]) -> Any:
+    """What the battery has earned this week."""
+    return data.get("saving_week_p")
+
+
+def _saving_month(data: dict[str, Any]) -> Any:
+    """What the battery has earned this month."""
+    return data.get("saving_month_p")
+
+
+def _saving_year(data: dict[str, Any]) -> Any:
+    """What the battery has earned this year."""
+    return data.get("saving_year_p")
+
+
 def _plan_state(data: dict[str, Any]) -> Any:
     """What the integration is doing at the moment."""
     return data.get("state")
@@ -349,11 +388,57 @@ SENSORS: tuple[FoxESSAgileSensorDescription, ...] = (
     FoxESSAgileSensorDescription(
         key="estimated_saving",
         translation_key="estimated_saving",
-        name="Estimated saving",
+        name="Projected saving",
         native_unit_of_measurement=PENCE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         value_fn=_estimated_saving,
+    ),
+    FoxESSAgileSensorDescription(
+        key="total_saving",
+        translation_key="total_saving",
+        name="Total saving",
+        native_unit_of_measurement=PENCE,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+        value_fn=_total_saving,
+        attributes_fn=_total_saving_attributes,
+    ),
+    FoxESSAgileSensorDescription(
+        key="daily_saving",
+        translation_key="daily_saving",
+        name="Daily saving",
+        native_unit_of_measurement=PENCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        value_fn=_daily_saving,
+    ),
+    FoxESSAgileSensorDescription(
+        key="saving_this_week",
+        translation_key="saving_this_week",
+        name="Saving this week",
+        native_unit_of_measurement=PENCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        value_fn=_saving_week,
+    ),
+    FoxESSAgileSensorDescription(
+        key="saving_this_month",
+        translation_key="saving_this_month",
+        name="Saving this month",
+        native_unit_of_measurement=PENCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        value_fn=_saving_month,
+    ),
+    FoxESSAgileSensorDescription(
+        key="saving_this_year",
+        translation_key="saving_this_year",
+        name="Saving this year",
+        native_unit_of_measurement=PENCE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        value_fn=_saving_year,
     ),
     FoxESSAgileSensorDescription(
         key="plan_state",

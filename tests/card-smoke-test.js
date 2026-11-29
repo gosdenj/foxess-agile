@@ -137,6 +137,21 @@ const FULL_STATES = {
     state: "184",
     attributes: {},
   },
+  "sensor.foxess_agile_saving_this_week": {
+    entity_id: "sensor.foxess_agile_saving_this_week",
+    state: "-523",
+    attributes: {},
+  },
+  "sensor.foxess_agile_saving_this_month": {
+    entity_id: "sensor.foxess_agile_saving_this_month",
+    state: "2140",
+    attributes: {},
+  },
+  "sensor.foxess_agile_saving_this_year": {
+    entity_id: "sensor.foxess_agile_saving_this_year",
+    state: "9641",
+    attributes: {},
+  },
   "sensor.foxess_agile_plan_state": {
     entity_id: "sensor.foxess_agile_plan_state",
     state: "dry-run",
@@ -248,8 +263,16 @@ check("renders the tariff", html.includes("E-1R-FLUX-IMPORT-23-02-14-H"));
 check("renders the dump decision", html.includes("dump"));
 check("renders the dump reason", html.includes("4.2 kWh into the grid"));
 check("renders the confidence", html.includes("88% trusted"));
-check("renders the saving in pounds", html.includes("£1.84"));
+check("renders the projected saving in pounds", html.includes("£1.84"));
 check("renders today's forecast", html.includes("12.10 kWh"));
+check("shows the savings section", html.includes("Savings"));
+check("shows the projected saving", html.includes("Projected"));
+check("shows the saving for this week", html.includes("-£5.23"));
+check("shows the saving for this month", html.includes("£21.40"));
+check("shows the saving for this year", html.includes("£96.41"));
+check("a losing week is shown as a loss", html.includes("-£5.23"));
+check("says the realised saving settles late",
+  html.includes("settled once the meter has been read"));
 check("renders the next action", html.includes("charging at 2.5 kW"));
 check("renders the three slots", (html.match(/class="agile-slot [a-z]/g) || []).length === 3, "count=" + (html.match(/class="agile-slot [a-z]/g) || []).length);
 check("colours the charge slot", html.includes("agile-slot charge"));

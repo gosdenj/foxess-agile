@@ -53,8 +53,15 @@ From the top:
   home, and why.  Here it says `held back`, because the forecast is only 3 %
   trusted - a fresh install has nothing to compare the forecast against yet.
   The reason is spelled out underneath.
-- **Solar**: the sunlight forecast for today and tomorrow, and the estimated
-  saving - what the plan is worth against doing nothing.
+- **Solar**: the sunlight forecast for today and tomorrow.
+- **Savings**: what the plan is worth, and what the battery has actually
+  earned.  **Projected** is today's plan against doing nothing - £1.81 at
+  the time the picture was taken.  **This week**, **this month** and **this
+  year** are what the battery has actually earned, measured from the meter's
+  own readings once they arrive: so they are a day or two behind, and they
+  are a fact rather than a forecast.  The week can be negative, and here it
+  was - £0.07 - because a day the battery filled at the wrong price and
+  emptied at a worse one was a loss.
 - **The buttons**: **Plan now**, **Apply** and **Pause**.
 - **The note** under the buttons says what the mode means.  In a dry run it
   says that nothing is written until the week is up.
@@ -112,12 +119,31 @@ automatic mode.  It is greyed out in `suggest` mode, where the plan is worked
 out and nothing is ever written.  **Pause** puts the integration back into a
 dry run: the plan is still worked out and shown, but nothing is written.
 
-**The entities.**  The integration creates thirteen sensors, and the card
-reads eleven of them.  The other two are `planned_import_cost` and
-`planned_export_revenue`, which are not on the card because they are more
-use in a statistics graph or an energy dashboard than in a picture.  Every
-one of them is an ordinary sensor, so they can go into any other card:
-a glance tile, a history graph, a template sensor, an automation.
+**Charting the savings.**  The running total is an ordinary Home Assistant
+sensor, so the built-in **statistics graph** card draws it without anything
+being installed:
+
+```yaml
+type: statistics-graph
+title: Savings
+chart_type: line
+stat_types: [sum]
+period: month
+entities:
+  - sensor.foxess_agile_total_saving
+```
+
+and `stat_types: [change]` with `chart_type: bar` gives a bar for each day -
+what the battery earned, and what it lost.  The card's period selector gives
+the week, the month and the year views.
+
+**The entities.**  The integration creates eighteen sensors, and the card
+reads thirteen of them.  The others are `planned_import_cost`,
+`planned_export_revenue`, `total_saving` and `daily_saving`, which are not
+on the card because they are more use in a statistics graph or an energy
+dashboard than in a picture.  Every one of them is an ordinary sensor, so
+they can go into any other card: a glance tile, a history graph, a template
+sensor, an automation.
 
 **The services** are available to automations as well.  `foxess_agile.plan_now`,
 `foxess_agile.apply_plan`, `foxess_agile.set_mode` (with `mode` set to

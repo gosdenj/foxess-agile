@@ -50,6 +50,12 @@ PV_TOTAL_VARIABLE = "PVEnergyTotal"
 #: The production report's name for the house's own consumption.
 LOADS_VARIABLE = "loads"
 
+#: The production report's name for what came off the grid.
+GRID_VARIABLE = "gridConsumption"
+
+#: The production report's name for what went back to the grid.
+FEEDIN_VARIABLE = "feedin"
+
 
 def _report_values(result: Any, variable: str) -> list:
     """The values of one variable in a production report.

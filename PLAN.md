@@ -1195,6 +1195,80 @@ the syntax tree and reports every name a module reads but never binds. It
 found the two missing imports, and `tests/test_names.py` runs it over the
 integration so they cannot come back.
 
+### 4.14 The savings, and a correction to the backtest
+
+The card showed what the plan was worth, and nothing that added up. There was
+no running total, no week, no month, no year - and there could not be, because
+the integration had no counter to count.
+
+**The baseline was wrong.** This came first, because the saving is measured
+against it. The baseline is the house with no battery: the roof still makes
+what it makes, the house serves its own use from the sun, buys the shortfall
+at the import rate and sells what is left over at the export rate. The shipped
+`baseline_p` charged the import rate for the whole of the house's
+consumption *and* credited the sun's surplus at the export rate - so a house
+whose roof covered part of its use was charged twice over for that part: once
+as import it never bought, and once as export it never sold.
+
+Measured on the real house over 21 days, the shipped baseline put the saving
+at **3,337p** where the corrected one puts it at **1,761p** - **75p a day,
+£274 a year**, overstating the saving by nearly half. The planner's own
+`step` function has always used the right convention, so the baseline was the
+odd one out: it was not measuring the same house the planner was planning
+for. The baseline now lives in `savings.py` and the backtest uses it, so the
+number the card shows and the number the backtest publishes are the same
+number and cannot drift apart. **Every figure in `docs/BACKTEST.md` that
+depends on the baseline is affected.**
+
+**Two savings, and they are not the same thing.**
+
+*Realised* is what the battery actually earned. It is the difference between
+two bills for the same day - what the house would have paid with no battery,
+and what it actually paid - measured over the same hours, at the same prices,
+and both including the sun the house made and sold. The house's own use and
+the sun's yield come from the inverter's hourly register, what came off the
+grid and what went back to it come from the meter's own readings, and the
+prices come from Octopus as they were published. It settles a day or two
+later, because the meter's readings arrive late, and **it can be negative**: a
+battery that filled at the wrong price and emptied at a worse one lost money
+that day.
+
+*Projected* is what the plan on screen is worth against doing nothing. It
+uses the forecast rather than the meter's readings, so it is available at
+once, and it moves as the plan moves. It was previously reported as the
+negative of the plan's own cost, which is not the same thing at all: a plan
+that earns money is not the same as a plan that beats doing nothing, and the
+sensor was documented as the second while doing the first. It now measures
+the second, as documented.
+
+**A day is only settled when two measurements agree.** The inverter's own
+daily register and the meter's readings are two measurements of the same
+grid, and the inverter's hourly report is a third; when they disagree the day
+is left alone, because a saving worked out from figures that do not agree is
+worse than no saving at all. Only the hours that can be measured are used - an
+hour with no price, or with no reading, is left out of both sides rather than
+counted as a zero - and a day with fewer than twenty measurable hours is not
+settled at all.
+
+**The meter only publishes six days of readings on its latest page**, and the
+page carries no link to what came before it. The client was reading that page
+and stopping, so the history was six days long. It now asks a week at a time,
+which reaches back as far as the inverter's hourly register goes - about five
+weeks.
+
+**The running total is a `total`, not a `total_increasing`.** It goes up and
+down, because a losing day is a losing day, and a counter that cannot go down
+is a counter that is not telling the truth. Home Assistant's statistics graph
+card plots it either way: `stat_types: [sum]` for the running line and
+`stat_types: [change]` for a bar for each day, with the card's own period
+selector giving the week, the month and the year.
+
+**What it is worth so far.** Measured on the real house over the twenty-nine
+days the meter's readings reach back to, the schedule that is on the inverter
+now - FoxESS's own, not the planner's - earned **£6.65**, about **23p a day**.
+The planner's own plan is worth several times that over the same days, which
+is the difference the integration is for.
+
 ---
 
 ## 5. Build order

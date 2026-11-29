@@ -69,6 +69,11 @@ def new_state() -> dict[str, Any]:
         "pv_forecast": {},
         # The dump that is waiting to be judged.
         "dump_pending": None,
+        # The days' savings, and the record of the attempts to settle them.
+        # The savings live in the model because the model is what is kept:
+        # a running total that was thrown away between polls would be a
+        # running total of nothing.
+        "savings": {"days": {}, "attempted": {}},
     }
 
 
@@ -90,6 +95,13 @@ def load_state(stored: dict[str, Any] | None) -> dict[str, Any]:
         state["pv_forecast"] = {}
     if not isinstance(state.get("monthly"), dict):
         state["monthly"] = {}
+    savings = state.get("savings")
+    if not isinstance(savings, dict):
+        savings = {}
+    for key in ("days", "attempted"):
+        if not isinstance(savings.get(key), dict):
+            savings[key] = {}
+    state["savings"] = savings
     return state
 
 

@@ -21,25 +21,24 @@ from __future__ import annotations
 from typing import Any
 
 from .planner import plan
+from .savings import baseline_cost
 
 
 def baseline_p(day_slots: list[dict], load: list[float],
                pv: list[float]) -> float:
     """What the day costs with no battery at all.
 
-    The house buys every kWh it uses at the import rate, and sells what the
-    roof made beyond that at the export rate. Standing charges are the same
-    either way, so they are left out.
+    The house buys every kWh it uses that the roof did not make, at the
+    import rate, and sells what the roof made beyond that at the export rate.
+    Standing charges are the same either way, so they are left out.
+
+    The baseline lives in ``savings`` because the live integration measures
+    the same thing, against the same house: the number the card shows and
+    the number published here have to be the same number.
     """
-    total = 0.0
-    for index, slot in enumerate(day_slots or []):
-        used = load[index] if index < len(load) else 0.0
-        made = pv[index] if index < len(pv) else 0.0
-        import_price = float(slot.get("import_p") or 0.0)
-        export_price = float(slot.get("export_p") or 0.0)
-        total += import_price * used
-        total -= export_price * max(0.0, made - used)
-    return total
+    import_p = [float(slot.get("import_p") or 0.0) for slot in day_slots or []]
+    export_p = [float(slot.get("export_p") or 0.0) for slot in day_slots or []]
+    return baseline_cost(import_p, export_p, load, pv)
 
 
 def _scale(values: list[float], error: float) -> list[float]:

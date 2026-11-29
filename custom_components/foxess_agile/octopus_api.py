@@ -616,11 +616,12 @@ class Octopus:
         ``direction`` set to ``"export"`` those are the readings returned,
         as positive amounts, and the import readings are left out.
 
-        The window is cut out of the latest page rather than asked for
-        directly: a query bounded by ``period_from`` and ``period_to`` comes
-        back with the right number of periods and next to no energy in them,
-        and with the same answer for two different meters, so it is not
-        trusted.  It is only used when the latest page does not reach back.
+        The readings are fetched a week at a time.  The latest page holds
+        about six days of them and no link to what came before, so it cannot
+        reach back; and asking for a long window in one go loses rows - a
+        fortnight's fetch came back with thirty days' worth missing and
+        others duplicated.  A week fits in a single page, and the week
+        borders repeat one row, which is counted once here.
         """
         if not mpan or not meter_serial:
             raise OctopusError("no meter point")
@@ -628,25 +629,23 @@ class Octopus:
                 f"/meters/{urllib.parse.quote(meter_serial)}/consumption/")
         first = _to_utc(start, self.tz)
         last = _to_utc(end, self.tz)
-        payload = self._get(base + "?page_size=1000")
-        rows = (payload or {}).get("results") or []
-        readings = self._readings(rows, direction)
-        inside = [r for r in readings if first <= r["start"] < last]
-        if inside:
-            return inside
-        # Nothing in the window - ask for the period itself, in case the
-        # readings are older than the latest page reaches.
-        params = {"period_from": _iso(start, self.tz),
-                  "period_to": _iso(end, self.tz),
-                  "order_by": "period", "page_size": "250"}
-        payload = self._get(base + "?" + urllib.parse.urlencode(params))
-        rows = (payload or {}).get("results") or []
-        readings = self._readings(rows, direction)
-        if rows and not readings:
-            raise OctopusError(
-                f"the meter returned {len(rows)} readings but none could be "
-                f"read - the first one was {rows[0]}")
-        return [r for r in readings if first <= r["start"] < last]
+        out: dict[datetime, dict] = {}
+        window = first
+        while window < last:
+            following = min(window + timedelta(days=7), last)
+            params = {
+                "period_from": window.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "period_to": following.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "order_by": "period",
+                "page_size": "1000",
+            }
+            payload = self._get(base + "?" + urllib.parse.urlencode(params))
+            rows = (payload or {}).get("results") or []
+            for reading in self._readings(rows, direction):
+                if first <= reading["start"] < last:
+                    out[reading["start"]] = reading
+            window = following
+        return sorted(out.values(), key=lambda reading: reading["start"])
 
     @staticmethod
     def _readings(rows: list, direction: str = "import") -> list[dict]:
