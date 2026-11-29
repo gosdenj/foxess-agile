@@ -56,7 +56,7 @@ from .history import History, HistoryError, factor_for_month, monthly_factors
 from .octopus_api import Octopus, OctopusError, band_rate
 from .planner import apply_gate, evaluate_dump, next_action, plan
 from .solar import Solar, SolarError
-from .tariffs import build_slots, priced, summarise
+from .tariffs import build_slots, peak_band, priced, summarise
 from .writer import WriteError, groups_from_plan, write
 
 _LOGGER = logging.getLogger(__name__)
@@ -198,6 +198,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data.setdefault("last_error", "")
         data.setdefault("plan", None)
         data.setdefault("dump", None)
+        data.setdefault("peak", {})
         data.setdefault("groups", [])
         data.setdefault("mode", self.entry.data.get("mode", MODE_DRY_RUN))
         data.setdefault("dry_run_started", None)
@@ -423,8 +424,17 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pv = learning.pv_forecast(self.model, raw_pv, priced_slots, self.tz)
 
         soc_kwh = float(data.get("battery_kwh") or 0.0)
+
+        # The most expensive period of the day.  The band is found from the
+        # prices rather than written down, so it follows the tariff: on Flux
+        # it is 16:00 to 19:00 at 37.20p, and on a half-hourly tariff it is
+        # the three hours around the dearest half hour.  The plan is not
+        # allowed to take anything from the grid in those half hours, and
+        # will buy ahead of them instead.
+        band = peak_band(priced_slots)
         result = await self.hass.async_add_executor_job(
-            plan, priced_slots, load, pv, soc_kwh, self.capacity, self._settings())
+            plan, priced_slots, load, pv, soc_kwh, self.capacity,
+            self._settings(), set(band))
 
         # What the plan is worth against doing nothing.  The baseline is the
         # same house without a battery, measured with the forecast, so the
@@ -454,6 +464,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["plan"] = result
         data["dump"] = dump
         data["confidence"] = confidence
+        data["peak"] = describe_peak(priced_slots, result, band)
 
         self._remember_dump(result, dump)
 
@@ -1215,6 +1226,40 @@ def describe_slot(slot: dict[str, Any]) -> str:
     """A slot's action in words."""
     from .planner import describe
     return describe(slot)
+
+
+def describe_peak(slots: list[dict], result: dict[str, Any],
+                  band: list[int]) -> dict[str, Any]:
+    """What the peak is, and whether the plan kept the grid out of it.
+
+    The band is the most expensive period of the day.  ``kept_clear`` says
+    whether the plan bought the house's peak from the battery rather than
+    from the grid; ``protected`` says whether the planner was even allowed
+    to import in those half hours - it is not, unless the battery could not
+    possibly cover them, in which case the house comes first.
+    """
+    if not band:
+        return {"protected": False, "kept_clear": True, "band": [],
+                "reason": "there is no peak in today's prices"}
+    planned = result.get("slots") or []
+    peak_slots = [planned[index] for index in band if index < len(planned)]
+    imported = sum(float(slot.get("import_kwh") or 0.0) for slot in peak_slots)
+    first = slots[band[0]] if band[0] < len(slots) else {}
+    last = slots[band[-1]] if band[-1] < len(slots) else {}
+    start = first.get("start")
+    end = last.get("end")
+    return {
+        "protected": bool(result.get("peak_protected")),
+        "kept_clear": imported <= 1e-6,
+        "band": list(band),
+        "start": start.isoformat() if start else "",
+        "end": end.isoformat() if end else "",
+        "price_p": round(float(first.get("import_p") or 0.0), 2),
+        "import_kwh": round(imported, 3),
+        "reason": ("the grid is not used in the peak"
+                   if imported <= 1e-6 else
+                   "the battery could not cover the peak"),
+    }
 
 
 def _by_hour(readings: list[dict], tz: Any) -> dict[int, float]:

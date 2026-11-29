@@ -788,6 +788,7 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
     """
     planner = load("planner")
     backtest = load("backtest")
+    tariffs = load("tariffs")
     params = {
         "capacity": max(0.1, float(capacity_kwh)),
         "reserve_soc": float(settings.get("reserve_soc", 30)),
@@ -810,7 +811,7 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
         forecast_pv = [max(0.0, value * (1.0 + pv_error))
                        for value in truth_pv]
         result = planner.plan(slots, forecast_load, forecast_pv, soc,
-                               capacity_kwh, settings)
+                               capacity_kwh, settings, set(tariffs.peak_band(slots)))
 
         # Play the plan out against what actually happened.
         battery = soc

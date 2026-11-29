@@ -39,6 +39,7 @@ const DEFAULT_ENTITIES = {
   saving_year: "sensor.foxess_agile_saving_this_year",
   plan_state: "sensor.foxess_agile_plan_state",
   active_tariff: "sensor.foxess_agile_active_tariff",
+  peak: "sensor.foxess_agile_peak",
 };
 
 /** The services the buttons call, by a short name. */
@@ -121,6 +122,18 @@ function formatPounds(pence) {
 function formatNumber(value, decimals) {
   const number = toNumber(value);
   return number === null ? "—" : number.toFixed(decimals);
+}
+
+/** The clock time in an ISO timestamp, as "16:00". */
+function formatClock(value) {
+  if (!value || typeof value !== "string") {
+    return "";
+  }
+  const match = /T(\d{2}):(\d{2})/.exec(value);
+  if (!match) {
+    return value;
+  }
+  return `${match[1]}:${match[2]}`;
 }
 
 const STYLES = `
@@ -448,6 +461,11 @@ ha-card {
 /* Four items rather than two, so they are narrower and fit on one line. */
 .agile-savings .agile-forecast-item {
   flex: 1 1 88px;
+}
+
+/* One item: the peak window and what it costs. */
+.agile-peak .agile-forecast-item {
+  flex: 0 0 auto;
 }
 
 .agile-buttons {
@@ -986,6 +1004,7 @@ class FoxESSAgileCard extends HTMLElement {
     parts.push(this._renderTimeline());
     parts.push(this._renderDump());
     parts.push(this._renderForecast());
+    parts.push(this._renderPeak());
     parts.push(this._renderSavings());
     parts.push(this._renderButtons(mode));
     return parts.join("");
@@ -1254,6 +1273,37 @@ class FoxESSAgileCard extends HTMLElement {
    * out from the meter's own readings a day or two later, and it does not
    * move at all - except when the day it is about has settled.
    */
+  _renderPeak() {
+    const start = this._attribute(this._entity("peak"), "start");
+    const end = this._attribute(this._entity("peak"), "end");
+    const price = toNumber(this._attribute(this._entity("peak"), "price_p"));
+    const keptClear = this._attribute(this._entity("peak"), "kept_clear");
+    const reason = this._attribute(this._entity("peak"), "reason");
+
+    if (!start || !end) {
+      return "";
+    }
+
+    const window = `${formatClock(start)}–${formatClock(end)}`;
+    let note;
+    if (keptClear) {
+      note = "covered from the battery - the grid is not used";
+    } else {
+      note = reason || "the grid will make up the difference";
+    }
+
+    return `
+      <div class="agile-section-title">Peak</div>
+      <div class="agile-forecast agile-peak">
+        <div class="agile-forecast-item">
+          <span class="agile-label">${escapeHtml(window)}</span>
+          <span class="agile-value">${escapeHtml(formatNumber(price, 2))}p</span>
+        </div>
+      </div>
+      <div class="agile-note">${escapeHtml(note)}</div>
+    `;
+  }
+
   _renderSavings() {
     const projected = this._number(this._entity("estimated_saving"));
     const week = this._number(this._entity("saving_week"));

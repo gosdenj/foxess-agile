@@ -169,6 +169,19 @@ const FULL_STATES = {
     state: "E-1R-FLUX-IMPORT-23-02-14-H",
     attributes: { export_tariff: "E-1R-FLUX-EXPORT-23-02-14-H", region: "H" },
   },
+  "sensor.foxess_agile_peak": {
+    entity_id: "sensor.foxess_agile_peak",
+    state: "2026-11-27T16:00:00+00:00",
+    attributes: {
+      start: "2026-11-27T16:00:00+00:00",
+      end: "2026-11-27T19:00:00+00:00",
+      price_p: 37.2,
+      kept_clear: true,
+      protected: true,
+      import_kwh: 0.0,
+      reason: "the grid is not used in the peak",
+    },
+  },
 };
 
 let failures = 0;
@@ -273,6 +286,11 @@ check("shows the saving for this year", html.includes("£96.41"));
 check("a losing week is shown as a loss", html.includes("-£5.23"));
 check("says the realised saving settles late",
   html.includes("settled once the meter has been read"));
+check("shows the peak section", html.includes("Peak"));
+check("shows the peak window", html.includes("16:00–19:00"));
+check("shows the peak price", html.includes("37.20p"));
+check("says the grid is kept out of the peak",
+  html.includes("covered from the battery - the grid is not used"));
 check("renders the next action", html.includes("charging at 2.5 kW"));
 check("renders the three slots", (html.match(/class="agile-slot [a-z]/g) || []).length === 3, "count=" + (html.match(/class="agile-slot [a-z]/g) || []).length);
 check("colours the charge slot", html.includes("agile-slot charge"));

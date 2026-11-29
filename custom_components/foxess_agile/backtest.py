@@ -22,6 +22,7 @@ from typing import Any
 
 from .planner import plan
 from .savings import baseline_cost
+from .tariffs import peak_band
 
 
 def baseline_p(day_slots: list[dict], load: list[float],
@@ -58,7 +59,10 @@ def run_day(day: dict[str, Any], soc_kwh: float, capacity_kwh: float,
     slots = day.get("slots") or []
     load = _scale(day.get("load") or [], load_error)
     pv = _scale(day.get("pv") or [], pv_error)
-    result = plan(slots, load, pv, soc_kwh, capacity_kwh, settings)
+    # The peak is a constraint in the shipped planner, so the backtest gives
+    # it one: the plan is measured as it is actually made.
+    result = plan(slots, load, pv, soc_kwh, capacity_kwh, settings,
+                  set(peak_band(slots)))
     without = baseline_p(slots, load, pv)
     return {
         "day": day.get("day"),

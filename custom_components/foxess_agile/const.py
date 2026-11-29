@@ -29,6 +29,19 @@ DEFAULT_INVERTER_KW = 5.0
 DEFAULT_DEGRADATION_P = 1.0
 DEFAULT_FALLBACK_LOAD_KWH = 0.35
 
+#: How long the most expensive period of the day is, in hours.  On Flux this
+#: is the 16:00 to 19:00 band at 37.20p; the band is found from the prices
+#: rather than written down, so it follows the tariff if Octopus changes it.
+PEAK_HOURS = 3
+
+#: How much the battery must have in hand, above the load, in a peak half
+#: hour.  The state of charge is worked out in steps of a hundredth of a
+#: kilowatt hour, so a plan that arrives at the peak with the load covered
+#: and nothing to spare can still come up a whisker short when it is played
+#: out.  Fifty watt-hours of margin is five steps, and it costs almost
+#: nothing to carry.
+PEAK_MARGIN_KWH = 0.05
+
 #: The column names the house's own history is expected to have. A table
 #: that belongs to somebody else has names nobody here chose, so they are
 #: configurable - these are only the guesses.

@@ -277,6 +277,28 @@ def _active_tariff_attributes(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _peak(data: dict[str, Any]) -> Any:
+    """The most expensive period of the day, and whether it was kept clear."""
+    peak = data.get("peak") or {}
+    if not peak.get("start"):
+        return None
+    return peak.get("start")
+
+
+def _peak_attributes(data: dict[str, Any]) -> dict[str, Any]:
+    """When the peak is, what it costs, and whether the grid was kept out."""
+    peak = data.get("peak") or {}
+    return {
+        "start": peak.get("start"),
+        "end": peak.get("end"),
+        "price_p": peak.get("price_p"),
+        "kept_clear": peak.get("kept_clear"),
+        "protected": peak.get("protected"),
+        "import_kwh": peak.get("import_kwh"),
+        "reason": peak.get("reason"),
+    }
+
+
 # --- the sensors ------------------------------------------------------------
 
 
@@ -455,6 +477,14 @@ SENSORS: tuple[FoxESSAgileSensorDescription, ...] = (
         icon="mdi:tag",
         value_fn=_active_tariff,
         attributes_fn=_active_tariff_attributes,
+    ),
+    FoxESSAgileSensorDescription(
+        key="peak",
+        translation_key="peak",
+        name="Peak",
+        icon="mdi:flash",
+        value_fn=_peak,
+        attributes_fn=_peak_attributes,
     ),
 )
 

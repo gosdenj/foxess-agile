@@ -54,6 +54,11 @@ From the top:
   trusted - a fresh install has nothing to compare the forecast against yet.
   The reason is spelled out underneath.
 - **Solar**: the sunlight forecast for today and tomorrow.
+- **Peak**: the most expensive period of the day, and whether the grid was
+  kept out of it.  Here it is 16:00 to 19:00 at 37.20p - Flux's evening band,
+  and the same every day of the year - and the note underneath says it is
+  `covered from the battery - the grid is not used`.  When the battery
+  cannot cover the period, the note says so instead.
 - **Savings**: what the plan is worth, and what the battery has actually
   earned.  **Projected** is today's plan against doing nothing - £1.81 at
   the time the picture was taken.  **This week**, **this month** and **this

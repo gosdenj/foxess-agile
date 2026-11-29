@@ -31,13 +31,13 @@ sun, so the comparison is a comparison and not an accident of the weather.
 
 | | Agile | Flux |
 |---|---:|---:|
-| The house alone, over 210 days | £299.02 | £145.73 |
-| With the planner | £100.43 | **−£109.59** |
-| Saved, over 210 days | £198.59 | **£255.33** |
+| The house alone, over 210 days | £299.02 | £145.74 |
+| With the planner | £100.45 | **−£109.59** |
+| Saved, over 210 days | £198.57 | **£255.32** |
 | Saved, a day | 94.6p | **121.6p** |
 | Imported | 2,304 kWh | 2,458 kWh |
 | Exported | 2,303 kWh | 2,490 kWh |
-| ...of it from the battery | 1,563 kWh | 1,754 kWh |
+| ...of it from the battery | 1,563 kWh | 1,755 kWh |
 
 Best day on Flux: 19 August, £0.35 without the battery, −£1.08 with it.
 Worst day on Flux: 23 November, £4.39 without, £3.75 with.
@@ -94,17 +94,17 @@ either way. They are not, though, between the tariffs:
 |---|---:|---:|
 | Standing charge, import | 59.26p a day | 47.47p a day |
 | Standing charge, export | 0 | 0 |
-| Energy bought | £406.30 | £483.55 |
-| Energy sold | £346.95 | £634.30 |
+| Energy bought | £406.31 | £483.55 |
+| Energy sold | £346.94 | £634.30 |
 | Standing charges, 210 days | £124.45 | £99.69 |
-| **Net over 210 days** | **£183.80 to pay** | **£51.06 in credit** |
-| The same house with no battery | £423.47 to pay | £245.42 to pay |
-| **The battery is worth** | **£239.67** | **£296.48** |
+| **Net over 210 days** | **£183.82 to pay** | **£51.06 in credit** |
+| The same house with no battery | £423.47 to pay | £245.43 to pay |
+| **The battery is worth** | **£239.65** | **£296.49** |
 
 So on Flux the house would be **£51.06 in credit** over the seven months, and
-on Agile it would **pay £183.80**. Flux is £234.86 the better choice over
+on Agile it would **pay £183.82**. Flux is £234.88 the better choice over
 that period - about £34 a month. And on Flux the battery itself is worth
-£296.48 over those seven months, about £43 a month.
+£296.49 over those seven months, about £43 a month.
 
 The last two rows are arithmetic on the ones above: the baseline with the
 standing charges added, and the difference between the two.
@@ -122,6 +122,45 @@ sell at 16:00"; the objective says a kWh kept for the house is worth the
 import rate it avoids, and a kWh sold is worth the export rate, and the
 program picks whichever is larger, slot by slot.
 
+## The peak, and whether it was kept clear
+
+The house should not take anything from the grid while the price is at its
+worst. On Flux that is 16:00 to 19:00, at 37.20p, and it is the same band
+every day of the year - the published rates for all 210 days carry 37.20p in
+every half hour of it and nothing else.
+
+The arithmetic above usually gets the planner there by itself, but "usually"
+is not a guarantee, so the peak was measured over the same 210 days with the
+forecast deliberately wrong:
+
+| | Days the peak was kept clear, before | after |
+|---|---:|---:|
+| A perfect forecast | 210 of 210 | 210 of 210 |
+| The sun forecast 15 % high | 210 of 210 | 210 of 210 |
+| The sun forecast 15 % low | **208 of 210** | **210 of 210** |
+| The sun forecast 30 % high | **209 of 210** | **210 of 210** |
+| The sun forecast 30 % low | 210 of 210 | 210 of 210 |
+| The load forecast 15 % low | **207 of 210** | **210 of 210** |
+| The battery starting flat at the reserve every morning | 210 of 210 | 210 of 210 |
+
+The "before" column is the planner on its own, with nothing but the objective.
+It let the grid in at the peak on up to three days a year - and by almost
+nothing: 0.03 kWh over the whole 210 days. The "after" column is the planner
+with the peak given to it as a constraint, which is what it is now: it may not
+take anything from the grid in those half hours, and it buys ahead of them
+instead.
+
+The constraint is not unconditional, and it is worth saying what it cannot do.
+The battery has 7.49 kWh above the 30 % floor; if the house needs more than
+that across the peak, the grid has to make up the difference, and the plan
+says so rather than leaving the house in the dark. And a forecast that is
+wrong about the *load* cannot be rescued by a constraint on the planner,
+because the planner does not know how wrong it is.
+
+```bash
+python3 tools/check_peak.py --days 210 --pv-error -0.15
+```
+
 ## How much of it survives a bad forecast
 
 A perfect forecast is an upper bound. The forecast is not perfect, so the
@@ -130,11 +169,11 @@ and the plan it made was then played out against what actually happened.
 
 | Forecast error | Agile | Flux |
 |---|---:|---:|
-| none | 94.57p a day (100 %) | 121.58p a day (100 %) |
-| +15 % | 91.70p (97 %) | 116.53p (96 %) |
-| −15 % | 92.71p (98 %) | 116.85p (96 %) |
-| +30 % | 86.98p (92 %) | 112.16p (92 %) |
-| −30 % | 89.66p (95 %) | 109.37p (90 %) |
+| none | 94.56p a day (100 %) | 121.58p a day (100 %) |
+| +15 % | 91.71p (97 %) | 116.72p (96 %) |
+| −15 % | 92.71p (98 %) | 116.84p (96 %) |
+| +30 % | 86.98p (92 %) | 112.18p (92 %) |
+| −30 % | 89.65p (95 %) | 109.30p (90 %) |
 
 **A third of the forecast wrong still keeps 90 % of the saving.** The plan is
 not fragile: the trade it makes is a trade the *prices* make, and the prices
@@ -144,11 +183,11 @@ There is a trap here that is worth naming. The shipped backtester has a
 forecast-error knob that scales the sun and the load it is given - and then
 uses the scaled figures for the baseline as well. That measures a *different
 world*, not a wrong forecast, and it shows: the saving it reports goes **up**
-when the sun is scaled up (Flux: 121.6p a day at no error, 123.5p at +15 %,
+when the sun is scaled up (Flux: 121.6p a day at no error, 123.4p at +15 %,
 124.0p at +30 %). A real forecast error cannot make the saving go up. The
 error is applied here where it belongs - the planner is given a wrong
 forecast, and the plan it makes is then played out against what actually
-happened - and the saving goes down, as it should: 121.6p becomes 109.4p at
+happened - and the saving goes down, as it should: 121.6p becomes 109.3p at
 −30 %, a loss of a tenth.
 
 ## The weak points, stated plainly

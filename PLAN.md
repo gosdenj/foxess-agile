@@ -1271,6 +1271,77 @@ is the difference the integration is for.
 
 ---
 
+### 4.15 The peak
+
+**The house should not take anything from the grid while the price is at its
+worst.** On Flux that is 16:00 to 19:00, at 37.20p against 16.09p in the small
+hours - and it is the same band every day of the year, because Flux's bands do
+not move. Agile's do: its dearest hour is wherever the market put it.
+
+The planner already arrives there on its own. A kilowatt hour kept for the
+house is worth the import rate it avoids, so a kilowatt hour bought at 16.09p
+and held until 16:00 is worth 21p, and the dynamic program buys it. That is
+the whole of §4.4's rule, applied to this case.
+
+**But an emergent property is not a guarantee, and this one has to hold all
+year.** So it was measured, over 210 real days on Flux, with the house's own
+load and the sun's own shape, and the forecast deliberately wrong:
+
+| | Days the peak was kept clear, before | after |
+|---|---:|---:|
+| A perfect forecast | 210 of 210 | 210 of 210 |
+| The sun forecast 15 % high | 210 of 210 | 210 of 210 |
+| The sun forecast 15 % low | **208 of 210** | **210 of 210** |
+| The sun forecast 30 % high | **209 of 210** | **210 of 210** |
+| The sun forecast 30 % low | 210 of 210 | 210 of 210 |
+| The load forecast 15 % low | **207 of 210** | **210 of 210** |
+| Both 30 % wrong, the same way | 210 of 210 | 210 of 210 |
+| The battery starting flat at the reserve every morning | 210 of 210 | 210 of 210 |
+
+Before the constraint, the worst case was three days in 210 where the plan
+imported at the peak - and it imported a *little*, 0.03 kWh over the whole
+period, which is how the gap was found: an import of nothing is still an
+import.
+
+**So the peak is now a constraint.** `tariffs.peak_band` finds the most
+expensive period from the published prices - the dearest three hours on the
+clock, which on Flux is exactly 16:00 to 19:00 - and the planner refuses any
+action that would take anything from the grid in those half hours. It buys
+ahead of them instead, which is the point: the plan has to commit to covering
+the peak rather than hope the sun will cover it.
+
+Four things about it that are deliberate:
+
+- **The band is found, not written down.** It follows the tariff if Octopus
+  changes it, and it works on Agile, where the peak moves with the market.
+  A band of flat prices is not a peak, and is not treated as one.
+- **The battery has to arrive with something to spare.** The state of charge
+  is worked out in steps of a hundredth of a kilowatt hour, so a plan that
+  covers the load exactly can still come up a whisker short when it is
+  played out. A protected slot therefore needs the load covered *and*
+  50 watt-hours in hand. That was the last of the gap: without it, 31 October
+  2026 still bought 13 watt-hours at the peak.
+- **The constraint is dropped when it cannot be met.** The battery has 7.49 kWh
+  above the 30 % floor. If the house needs more than that during the peak, the
+  grid has to make up the difference - a house without power is worse than a
+  dear one - and the plan says the peak was not kept.
+- **It is a constraint on the plan, not a promise about the world.** A forecast
+  that is wrong about the *load* cannot be rescued by a constraint on the
+  planner, because the planner does not know how wrong it is. What the
+  constraint does is stop the plan from *choosing* to import at the peak
+  because it expects the sun to fill the gap later.
+
+The card shows the peak, what it costs, and whether the grid was kept out of
+it; `sensor.foxess_agile_peak` carries the same thing. And
+`tools/check_peak.py` runs the check over any period, with the forecast
+deliberately wrong:
+
+```bash
+python3 tools/check_peak.py --days 210 --pv-error -0.15
+```
+
+---
+
 ## 5. Build order
 
 1. **The probe.** A script that reads the device's capabilities, the account's
@@ -1371,11 +1442,11 @@ Each test records its result in `NOTES.md`, and each one has a restore step.
 
 **The tariff is the big one, and the backtest has answered it.** You are on
 Flux today and want Agile. Run over 210 real days with the prices as they
-were published, the planner saves **£255.33** under Flux against **£198.59**
+were published, the planner saves **£255.32** under Flux against **£198.57**
 under Agile - and once the standing charges are counted, which are not the
 same on the two tariffs (Flux's import standing charge is 47.47p a day,
 Agile's is 59.26p), the house would be **£51.06 in credit** under Flux and
-**would pay £183.80** under Agile.
+**would pay £183.82** under Agile.
 
 The reason is the export peak. Flux pays **30.16p** between 16:00 and 19:00
 against an import of **16.09p** in the small hours, so a battery that buys
@@ -1452,7 +1523,7 @@ what the surplus gate is for.
 | Repository | `github.com/gosdenj/foxess-agile`, public |
 | Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
 | Reserve | **30 %** — confirmed, knowing it costs 72.5p a day against the inverter's own 10 % floor, and that it does *not* cost the evening peak |
-| Tariff | **Flux, on both sides** — confirmed; the backtest puts it £234 the better choice over 210 days, and Octopus has confirmed that Flux cannot be split, so the export side stays on Flux's own export rates |
+| Tariff | **Flux, on both sides** — confirmed; the backtest puts it £234.88 the better choice over 210 days, and Octopus has confirmed that Flux cannot be split, so the export side stays on Flux's own export rates |
 | Licence | **MIT** — confirmed |
 | The five live tests | **deferred**; written and ready in `tools/live_test.py`, and the integration stays read-only until they are run |
 | The house's own history | optional; the setup step and the seeding are in place, and it needs the URL, key, table and column names |

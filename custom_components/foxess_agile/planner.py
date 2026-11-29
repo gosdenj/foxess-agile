@@ -17,6 +17,19 @@ below the import rate at every hour, so buying to sell loses money and the
 program mostly declines to buy. Nobody wrote that down; it falls out of the
 prices.
 
+There is one rule that *is* written down, and it is the one that matters
+most: the house must not take anything from the grid during the most
+expensive period of the day.  The objective would usually arrive at that
+anyway - on Flux the peak is 37.20p and the small hours are 16.09p, so
+buying overnight and holding is worth 21p a kWh - but "usually" is not a
+guarantee.  A pessimistic forecast, or a battery that did not fill, could
+leave the plan importing at the worst moment of the day, and nothing would
+say so.  So the peak is given to the program as a constraint: it may not
+import in those half hours, and it buys ahead of them instead.  When the
+battery cannot cover the period at all - the house needs more than the
+battery can give above its reserve - the constraint is dropped, because a
+house without power is worse than a dear one.
+
 The gate at the end is the opposite kind of rule. The program trusts the
 forecast, and the forecast is sometimes wrong. So the dump - the one decision
 that depends on the weather - is checked separately, and vetoed when the
@@ -39,6 +52,7 @@ from .const import (
     MAX_SLOT_OVERPROMISE,
     MIN_BIAS_SAMPLES,
     MIN_DUMP_CONFIDENCE,
+    PEAK_MARGIN_KWH,
     POWER_LEVELS,
 )
 
@@ -200,12 +214,21 @@ def _nearest(levels: list[float], value: float, stride: float) -> int:
 
 def plan(slots: list[dict], load_kwh: list[float], pv_kwh: list[float],
          soc_kwh: float, capacity_kwh: float,
-         settings: dict[str, Any]) -> dict[str, Any]:
+         settings: dict[str, Any],
+         protected: set[int] | None = None) -> dict[str, Any]:
     """The plan for the given half hours.
 
     ``slots`` are the priced half hours, ``load_kwh`` and ``pv_kwh`` the
     predicted load and sunlight for each, ``soc_kwh`` the state of charge now
     and ``capacity_kwh`` the usable capacity.
+
+    ``protected`` is the set of slot indices the grid must not be used in -
+    the most expensive period of the day.  The program will not import in
+    those half hours, and will buy ahead of them instead, so the house is
+    kept off the grid when the price is at its worst.  When the battery
+    cannot possibly cover the period - the house needs more than the battery
+    can give above its reserve - the constraint is dropped and the plan says
+    so, because a house left without power is worse than a dear one.
 
     Everything returned is in the units the card and the writer want: kWh for
     energy, pence for money.
@@ -222,35 +245,81 @@ def plan(slots: list[dict], load_kwh: list[float], pv_kwh: list[float],
 
     infinity = float("inf")
     count = len(levels)
-    costs = [infinity] * count
-    came_from: list[list[tuple[int, int] | None]] = [
-        [None] * count for _ in slots]
     start_index = _nearest(levels, soc_kwh, stride)
-    costs[start_index] = 0.0
 
-    for position, slot in enumerate(slots):
-        load = load_kwh[position] if position < len(load_kwh) else 0.0
-        pv = pv_kwh[position] if position < len(pv_kwh) else 0.0
-        import_price = float(slot.get("import_p") or 0.0)
-        export_price = float(slot.get("export_p") or 0.0)
-        following = [infinity] * count
-        for index, current in enumerate(costs):
-            if current == infinity:
-                continue
-            battery = levels[index]
-            for choice_index, action in enumerate(choices):
-                flows = step(battery, load, pv, action, params)
-                if flows is None:
+    def _solve(blocked: set[int] | None,
+               margin: float) -> tuple[list[float], list] | None:
+        """The dynamic program.  None when the blocked slots make it impossible.
+
+        A blocked slot refuses every action that would take anything from the
+        grid, the way ``step`` refuses an action that would leave the house
+        without power.  The program is free to buy earlier to make the
+        blocked slot work - that is the whole point of it.  It also has to
+        arrive at the blocked slot with a margin in hand, because the state of
+        charge is worked out in steps and a plan that covers the load exactly
+        can still come up short when it is played out.
+        """
+        costs = [infinity] * count
+        came_from: list[list[tuple[int, int] | None]] = [
+            [None] * count for _ in slots]
+        costs[start_index] = 0.0
+        floor = params["capacity"] * params["reserve_soc"] / 100.0
+
+        for position, slot in enumerate(slots):
+            load = load_kwh[position] if position < len(load_kwh) else 0.0
+            pv = pv_kwh[position] if position < len(pv_kwh) else 0.0
+            import_price = float(slot.get("import_p") or 0.0)
+            export_price = float(slot.get("export_p") or 0.0)
+            following = [infinity] * count
+            for index, current in enumerate(costs):
+                if current == infinity:
                     continue
-                cost = (current
-                        + import_price * flows["import"]
-                        - export_price * flows["export"]
-                        + params["degradation_p"] * flows["charged"])
-                where = _nearest(levels, flows["battery"], stride)
-                if cost < following[where]:
-                    following[where] = cost
-                    came_from[position][where] = (index, choice_index)
-        costs = following
+                battery = levels[index]
+                for choice_index, action in enumerate(choices):
+                    flows = step(battery, load, pv, action, params)
+                    if flows is None:
+                        continue
+                    if blocked and position in blocked:
+                        if flows["import"] > 1e-6:
+                            continue
+                        if battery - floor - load < margin:
+                            continue
+                    cost = (current
+                            + import_price * flows["import"]
+                            - export_price * flows["export"]
+                            + params["degradation_p"] * flows["charged"])
+                    where = _nearest(levels, flows["battery"], stride)
+                    if cost < following[where]:
+                        following[where] = cost
+                        came_from[position][where] = (index, choice_index)
+            costs = following
+
+        if all(cost == infinity for cost in costs):
+            return None
+        return costs, came_from
+
+    # Three goes at it, in order.  The first asks for a margin, because a
+    # plan that arrives at the peak with the load covered and nothing to
+    # spare can still come up short when it is played out.  The second asks
+    # only that the peak be covered.  The third gives up on the peak, which
+    # is what happens when the battery cannot cover it - and the house comes
+    # first, because a house without power is worse than a dear one.
+    solved = _solve(protected, PEAK_MARGIN_KWH)
+    if solved is None and protected:
+        solved = _solve(protected, 0.0)
+    peak_protected = bool(solved and protected)
+    if solved is None and protected:
+        # The battery cannot cover the peak.
+        solved = _solve(None, 0.0)
+    if solved is None:
+        # Nothing at all is feasible - not even a hold.  Leave the battery
+        # where it is.
+        costs = [infinity] * count
+        costs[start_index] = 0.0
+        came_from: list[list[tuple[int, int] | None]] = [
+            [None] * count for _ in slots]
+    else:
+        costs, came_from = solved
 
     # The energy left in the battery at the end of the window is worth
     # something: it will serve the house tomorrow, and the best it can be
@@ -357,6 +426,8 @@ def plan(slots: list[dict], load_kwh: list[float], pv_kwh: list[float],
         "export_revenue_p": round(sum(
             slot["export_p"] * slot["export_kwh"] for slot in out_slots), 2),
         "end_soc": round(battery / params["capacity"] * 100.0, 1),
+        "peak_protected": peak_protected,
+        "peak_slots": sorted(protected) if protected else [],
     }
 
 

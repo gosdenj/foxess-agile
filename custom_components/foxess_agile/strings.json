@@ -136,6 +136,9 @@
       },
       "saving_this_year": {
         "name": "Saving this year"
+      },
+      "peak": {
+        "name": "Peak"
       }
     },
     "switch": {

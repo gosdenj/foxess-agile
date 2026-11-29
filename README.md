@@ -149,14 +149,14 @@ actually did. The full method, the data's weak points and the numbers are in
 
 | | Agile | Flux |
 |---|---:|---:|
-| The house alone, over 210 days | £299.02 | £145.73 |
-| With the planner | £100.43 | **−£109.59** |
-| Saved, over 210 days | £198.59 | **£255.33** |
+| The house alone, over 210 days | £299.02 | £145.74 |
+| With the planner | £100.45 | **−£109.59** |
+| Saved, over 210 days | £198.57 | **£255.32** |
 | Saved, a day | 94.6p | **121.6p** |
 
 Once the standing charges are counted - which are not the same on the two
 tariffs - the house would be **£51.06 in credit** under Flux and would **pay
-£183.80** under Agile.
+£183.82** under Agile.
 
 The reason is not subtle. Flux pays **30.16p** for export between 16:00 and
 19:00 against an import of **16.09p** in the small hours, so a battery that
@@ -206,9 +206,10 @@ type: custom:foxess-agile-card
 It shows the mode, the current import and export rates, the battery's state of
 charge, the plan for the day as a timeline of half hours or bands coloured by
 what the plan does, the dump decision and the reasoning behind it, the solar
-forecast for today and tomorrow, and the savings - what the plan is worth, and
-what the battery has actually earned this week, this month and this year. The
-buttons are **Plan now**, **Apply** and **Pause**.
+forecast for today and tomorrow, the peak and whether it was kept clear, and
+the savings - what the plan is worth, and what the battery has actually
+earned this week, this month and this year. The buttons are **Plan now**,
+**Apply** and **Pause**.
 
 Every key is optional:
 
@@ -239,9 +240,48 @@ The card expects these entity ids, all of which the integration creates:
 | `sensor.foxess_agile_saving_this_year` | what it has earned this year |
 | `sensor.foxess_agile_plan_state` | the mode, and the plan's slots |
 | `sensor.foxess_agile_active_tariff` | the tariff the house is on |
+| `sensor.foxess_agile_peak` | the most expensive period of the day, and whether it was kept clear |
 
 The card finds them by name as well as by id, so it keeps working if Home
 Assistant ever names them differently.
+
+## The peak
+
+**The house should not take anything from the grid while the price is at its
+worst.** On Flux that is 16:00 to 19:00, at 37.20p against 16.09p in the small
+hours, and it is the same band every day of the year.
+
+That is mostly a consequence of the arithmetic rather than a rule: a kilowatt
+hour kept for the house is worth the import rate it avoids, so a kilowatt hour
+bought at 16.09p and held until 16:00 is worth 21p. The planner works this out
+on its own.
+
+But *mostly* is not a guarantee, and a guarantee is what this needs. A
+pessimistic forecast, or a battery that did not fill, could leave the plan
+importing at the worst moment of the day with nothing to say so. So the peak
+is now given to the planner as a **constraint**: it may not take anything from
+the grid in those half hours, and it buys ahead of them instead - in the small
+hours, at the cheapest price of the day.
+
+The one thing the constraint cannot do is take energy from below the reserve.
+The battery has 7.49 kWh above the 30 % floor, and if the house needs more
+than that during the peak, the grid has to make up the difference. When that
+happens the constraint is dropped rather than the house left without power,
+and the card says so.
+
+The band is found from the published prices rather than written down, so it
+follows the tariff: on a half-hourly tariff, where the dearest hour moves with
+the market, it is the three hours around it.
+
+Over 210 real days on Flux, the peak was kept clear on every one of them -
+with a perfect forecast, with the sun forecast 15 % or 30 % high or low, with
+the load forecast 15 % low, and with the battery starting flat at the reserve
+every morning. Before the constraint existed it was missed on up to three days
+a year, by a hair: 30 watt-hours over the whole period.
+
+```bash
+python3 tools/check_peak.py --days 210 --pv-error -0.15
+```
 
 ## The savings
 

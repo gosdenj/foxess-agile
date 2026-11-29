@@ -131,6 +131,12 @@ DATA = {
     "estimated_saving_p": 12.34, "next_action": "charge at 2.5 kW",
     "next_action_at": "2026-11-27T18:00:00+00:00",
     "import_price": 12.3, "export_price": 0.0,
+    "peak": {"protected": True, "kept_clear": True,
+             "band": [32, 33, 34, 35, 36, 37],
+             "start": "2026-11-27T16:00:00+00:00",
+             "end": "2026-11-27T19:00:00+00:00",
+             "price_p": 37.2, "import_kwh": 0.0,
+             "reason": "the grid is not used in the peak"},
     "total_saving_p": 664.7, "saving_day_p": -13.5,
     "saving_week_p": 91.2, "saving_month_p": 664.7,
     "saving_year_p": 664.7, "saving_days": 29,
@@ -182,9 +188,9 @@ class SensorTest(unittest.TestCase):
         self.values = _values(self.entities)
         self.attributes = _attributes(self.entities)
 
-    def test_there_are_eighteen_sensors_with_no_colliding_ids(self):
+    def test_there_are_nineteen_sensors_with_no_colliding_ids(self):
         """Every reading has its own name."""
-        self.assertEqual(len(self.entities), 18)
+        self.assertEqual(len(self.entities), 19)
         ids = [e.entity_id for e in self.entities]
         self.assertEqual(len(set(ids)), len(ids))
         for entity in self.entities:
@@ -290,6 +296,16 @@ class SensorTest(unittest.TestCase):
             "export_product": "AGILE-OUTGOING-19-05-13",
         })
 
+    def test_the_peak_says_when_it_is_and_whether_the_grid_was_kept_out(self):
+        """The most expensive period of the day, and whether it was covered."""
+        self.assertEqual(self.values["peak"], "2026-11-27T16:00:00+00:00")
+        attributes = self.attributes["peak"]
+        self.assertEqual(attributes["end"], "2026-11-27T19:00:00+00:00")
+        self.assertEqual(attributes["price_p"], 37.2)
+        self.assertTrue(attributes["kept_clear"])
+        self.assertTrue(attributes["protected"])
+        self.assertEqual(attributes["import_kwh"], 0.0)
+
     def test_the_plan_state_carries_the_plan_itself(self):
         """The card draws the day from the plan state sensor's slots.
 
@@ -341,7 +357,7 @@ class MissingDataTest(unittest.TestCase):
         entities = _sensors(FakeCoordinator({"state": "ok"}))
         values = _values(entities)
         unknown = [key for key, value in values.items() if value is None]
-        self.assertEqual(len(unknown), 17)
+        self.assertEqual(len(unknown), 18)
         self.assertEqual([key for key, value in values.items()
                           if value is not None], ["plan_state"])
         self.assertNotIn(0, values.values())
