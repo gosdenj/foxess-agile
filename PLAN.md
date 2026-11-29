@@ -1371,11 +1371,11 @@ Each test records its result in `NOTES.md`, and each one has a restore step.
 
 **The tariff is the big one, and the backtest has answered it.** You are on
 Flux today and want Agile. Run over 210 real days with the prices as they
-were published, the planner saves **£631.18** under Flux against **£520.79**
+were published, the planner saves **£255.33** under Flux against **£198.59**
 under Agile - and once the standing charges are counted, which are not the
 same on the two tariffs (Flux's import standing charge is 47.47p a day,
-Agile's is 59.26p), the house would be **£50.74 in credit** under Flux and
-**would pay £183.62** under Agile.
+Agile's is 59.26p), the house would be **£51.06 in credit** under Flux and
+**would pay £183.80** under Agile.
 
 The reason is the export peak. Flux pays **30.16p** between 16:00 and 19:00
 against an import of **16.09p** in the small hours, so a battery that buys

@@ -149,14 +149,14 @@ actually did. The full method, the data's weak points and the numbers are in
 
 | | Agile | Flux |
 |---|---:|---:|
-| The house alone, over 210 days | £621.03 | £522.02 |
-| With the planner | £100.24 | **−£109.16** |
-| Saved, over 210 days | £520.79 | **£631.18** |
-| Saved, a day | 248.0p | **300.6p** |
+| The house alone, over 210 days | £299.02 | £145.73 |
+| With the planner | £100.43 | **−£109.59** |
+| Saved, over 210 days | £198.59 | **£255.33** |
+| Saved, a day | 94.6p | **121.6p** |
 
 Once the standing charges are counted - which are not the same on the two
-tariffs - the house would be **£50.74 in credit** under Flux and would **pay
-£183.62** under Agile.
+tariffs - the house would be **£51.06 in credit** under Flux and would **pay
+£183.80** under Agile.
 
 The reason is not subtle. Flux pays **30.16p** for export between 16:00 and
 19:00 against an import of **16.09p** in the small hours, so a battery that
@@ -166,7 +166,7 @@ at the same hour, so the same trade does not pay there. None of that is
 written into the code: the program simply compares what a kWh is worth sold
 with what it is worth kept, slot by slot.
 
-A forecast that is a third wrong still keeps 96 % of the saving, because the
+A forecast that is a third wrong still keeps 90 % of the saving, because the
 trade the plan makes is a trade the *prices* make, and the prices are known
 exactly.
 

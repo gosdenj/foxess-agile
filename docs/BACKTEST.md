@@ -31,19 +31,37 @@ sun, so the comparison is a comparison and not an accident of the weather.
 
 | | Agile | Flux |
 |---|---:|---:|
-| The house alone, over 210 days | £621.03 | £522.02 |
-| With the planner | £100.24 | **−£109.16** |
-| Saved, over 210 days | £520.79 | **£631.18** |
-| Saved, a day | 248.0p | **300.6p** |
-| Imported | 2,295 kWh | 2,456 kWh |
-| Exported | 2,293 kWh | 2,488 kWh |
-| ...of it from the battery | 1,557 kWh | 1,755 kWh |
+| The house alone, over 210 days | £299.02 | £145.73 |
+| With the planner | £100.43 | **−£109.59** |
+| Saved, over 210 days | £198.59 | **£255.33** |
+| Saved, a day | 94.6p | **121.6p** |
+| Imported | 2,304 kWh | 2,458 kWh |
+| Exported | 2,303 kWh | 2,490 kWh |
+| ...of it from the battery | 1,563 kWh | 1,754 kWh |
 
-Best day on Flux: 10 July, £2.62 without the battery, −£1.82 with it.
-Worst day on Flux: 24 October, £5.17 without, £4.22 with.
+Best day on Flux: 19 August, £0.35 without the battery, −£1.08 with it.
+Worst day on Flux: 23 November, £4.39 without, £3.75 with.
 
-**Flux is the better tariff by these numbers**, and by a wide margin: £110
+Not one of the 210 days lost money. The worst day on Flux still saved 63p,
+and the worst day on Agile 15p.
+
+**Flux is the better tariff by these numbers**, and by a wide margin: £57
 over seven months on the saving, and more on the bill.
+
+### What "the house alone" means
+
+The house with no battery, but with the same sun: it serves its own use from
+the array, buys the shortfall at the import rate and sells the surplus at the
+export rate. That is the same baseline the integration measures live, so the
+number the card shows and the number published here are the same number -
+both come from `savings.baseline_cost`.
+
+**These figures were corrected.** The baseline used to charge the import rate
+for the whole of the house's consumption *and* credit the sun's surplus on
+top of it, which counted the PV-covered load twice. Measured over 21 days of
+November 2026 that overstated the saving by 75p a day - £274 a year - and it
+had done so in every figure published before. The table above is the
+corrected run.
 
 ### A question the numbers raise
 
@@ -76,14 +94,20 @@ either way. They are not, though, between the tariffs:
 |---|---:|---:|
 | Standing charge, import | 59.26p a day | 47.47p a day |
 | Standing charge, export | 0 | 0 |
-| Energy bought | £404.37 | £483.29 |
-| Energy sold | £345.20 | £633.72 |
+| Energy bought | £406.30 | £483.55 |
+| Energy sold | £346.95 | £634.30 |
 | Standing charges, 210 days | £124.45 | £99.69 |
-| **Net over 210 days** | **£183.62 to pay** | **£50.74 in credit** |
+| **Net over 210 days** | **£183.80 to pay** | **£51.06 in credit** |
+| The same house with no battery | £423.47 to pay | £245.42 to pay |
+| **The battery is worth** | **£239.67** | **£296.48** |
 
-So on Flux the house would be **£50.74 in credit** over the seven months, and
-on Agile it would **pay £183.62**. Flux is £234.36 the better choice over
-that period - about £33 a month.
+So on Flux the house would be **£51.06 in credit** over the seven months, and
+on Agile it would **pay £183.80**. Flux is £234.86 the better choice over
+that period - about £34 a month. And on Flux the battery itself is worth
+£296.48 over those seven months, about £43 a month.
+
+The last two rows are arithmetic on the ones above: the baseline with the
+standing charges added, and the difference between the two.
 
 The reason is not subtle. Flux's export peak pays **30.16p** between 16:00
 and 19:00, while its cheapest import is **16.09p** between 02:00 and 05:00.
@@ -106,13 +130,13 @@ and the plan it made was then played out against what actually happened.
 
 | Forecast error | Agile | Flux |
 |---|---:|---:|
-| none | 248.00p a day (100 %) | 300.56p a day (100 %) |
-| +15 % | 245.09p (99 %) | 295.29p (98 %) |
-| −15 % | 246.09p (99 %) | 295.75p (98 %) |
-| +30 % | 240.28p (97 %) | 291.28p (97 %) |
-| −30 % | 242.98p (98 %) | 288.57p (96 %) |
+| none | 94.57p a day (100 %) | 121.58p a day (100 %) |
+| +15 % | 91.70p (97 %) | 116.53p (96 %) |
+| −15 % | 92.71p (98 %) | 116.85p (96 %) |
+| +30 % | 86.98p (92 %) | 112.16p (92 %) |
+| −30 % | 89.66p (95 %) | 109.37p (90 %) |
 
-**A third of the forecast wrong still keeps 96 % of the saving.** The plan is
+**A third of the forecast wrong still keeps 90 % of the saving.** The plan is
 not fragile: the trade it makes is a trade the *prices* make, and the prices
 are known exactly; the forecast only decides how much sun there is to sell.
 
@@ -120,11 +144,12 @@ There is a trap here that is worth naming. The shipped backtester has a
 forecast-error knob that scales the sun and the load it is given - and then
 uses the scaled figures for the baseline as well. That measures a *different
 world*, not a wrong forecast, and it shows: the saving it reports goes **up**
-when the sun is scaled up (Agile: 248.0p a day at no error, 254.1p at +15 %,
-258.0p at +30 %). A real forecast error cannot make the saving go up. The
+when the sun is scaled up (Flux: 121.6p a day at no error, 123.5p at +15 %,
+124.0p at +30 %). A real forecast error cannot make the saving go up. The
 error is applied here where it belongs - the planner is given a wrong
 forecast, and the plan it makes is then played out against what actually
-happened - and the saving goes down, as it should.
+happened - and the saving goes down, as it should: 121.6p becomes 109.4p at
+−30 %, a loss of a tenth.
 
 ## The weak points, stated plainly
 
