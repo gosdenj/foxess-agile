@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>FoxESS Agile Scheduler</title>
+
+  <rect x="26" y="62" width="172" height="132" rx="26"
+        fill="none" stroke="#329B52" stroke-width="16"/>
+  <rect x="198" y="104" width="22" height="48" rx="8" fill="#329B52"/>
+  <path d="M140 86 L86 134 L116 134 L98 176 L158 120 L126 120 Z"
+        fill="#329B52"/>
+</svg>

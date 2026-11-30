@@ -39,8 +39,7 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
-          # These four need a brand image, a licence file, and the
-          # repository's description and topics on GitHub - all of which are
-          # added when the repository is published. Everything else is
-          # checked: the hacs.json, the manifest and the README.
-          ignore: brands license description topics
+          # No check is skipped.  The brand image is in the integration's own
+          # brand folder, and the repository has a description, topics and an
+          # MIT licence, so the brand, licence, description and topic checks
+          # all pass on their own.

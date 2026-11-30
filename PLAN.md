@@ -1543,33 +1543,45 @@ foxess-agile/
 │   ├── __init__.py        setup, coordinator, services
 │   ├── manifest.json      config_flow: true, requirements: []
 │   ├── const.py           domain, defaults, tariff tables
-│   ├── config_flow.py     the three-step setup
+│   ├── config_flow.py     the four-step setup
 │   ├── coordinator.py     polling and the plan cycle
 │   ├── entity.py          shared base
 │   ├── sensor.py switch.py button.py
-│   ├── planner.py         the DP, and the dump gate
+│   ├── planner.py         the DP, the peak constraint and the dump gate
+│   ├── savings.py         what a day saved, against the same baseline
 │   ├── learning.py        the four models
 │   ├── history.py         optional: Supabase history and the backtest
+│   ├── backtest.py        the planner over a year, and the baseline
 │   ├── writer.py          groups, validation, write, read-back
-│   ├── tariffs.py         bands vs slots, and the region
+│   ├── tariffs.py         bands vs slots, the peak band, and the region
 │   ├── foxess_api.py      ported
 │   ├── octopus_api.py     ported
 │   ├── solar.py           ported
 │   ├── diagnostics.py     redacted dump
+│   ├── brand/             the icon, drawn by tools/make_brand.py
 │   ├── services.yaml
 │   ├── strings.json translations/en.json
 ├── lovelace/foxess-agile-card.js
 ├── docs/
 │   ├── BACKTEST.md        the backtest, and what it says
-│   └── MOCKUPS.md         what the card looks like, drawn from the real thing
+│   ├── MOCKUPS.md         what the card looks like, drawn from the real thing
 │   └── mockups/*.png      the pictures themselves
 ├── tests/
 ├── tools/
+│   ├── backtest_run.py    the backtest, over real prices
+│   ├── check_peak.py      whether the peak was kept clear
+│   ├── check_export.py    whether the plan's export is possible
+│   ├── check_load.py      the reconstructed load, against the inverter
+│   ├── check_load_model.py which source of truth makes the best forecast
+│   ├── reserve_compare.py what the reserve costs
 │   ├── check_names.py     names that are used but never bound
+│   ├── make_brand.py      the brand icon
+│   ├── live_test.py       the five live tests, and the restore
+│   ├── history_report.py  a look at a Supabase history
 │   └── mockup.py          the pictures, from the real card and the real data
 ├── hacs.json
 ├── .github/workflows/ci.yml
-├── PLAN.md  NOTES.md  README.md
+├── PLAN.md  README.md
 ```
 
 ---

@@ -1,5 +1,7 @@
 # FoxESS Agile Scheduler
 
+<img src="custom_components/foxess_agile/brand/icon.png" width="96" align="right" alt="">
+
 A Home Assistant integration that schedules a FoxESS H1-5.0-E-G2 inverter
 against Octopus Energy prices. It reads the FoxESS Cloud Open API and the
 Octopus APIs, works out what the battery should do in each half hour, and
