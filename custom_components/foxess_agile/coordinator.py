@@ -12,7 +12,7 @@ readings arrive days after the half hour they describe.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -459,7 +459,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         dump = evaluate_dump(result, confidence, surplus, trust)
         # How the forecast has been doing at those hours, for the card.
         dump["slot_trust"] = round(float(trust.get("ratio", 0.0)), 3)
-        result = apply_gate(result, dump)
+        result = apply_gate(result, dump, self._settings()["inverter_kw"])
 
         data["plan"] = result
         data["dump"] = dump
@@ -496,30 +496,40 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return int(self._settings().get("group_budget", 0))
 
     def _pv_series(self, slots: list[dict]) -> list[float]:
-        """The forecast sunlight for each slot, in order."""
+        """The forecast sunlight for each slot, in order.
+
+        The forecast gives each day as a list of half hours starting at local
+        midnight, so a slot is matched to the forecast by how far into the
+        day it is - **not** by its position in the plan.  The plan starts at
+        the half hour that is running now, so its positions are shifted by
+        however many half hours have gone since midnight: a plan made at two
+        in the afternoon would be given the forecast for two in the morning,
+        and the planner would think the sun had already set.
+
+        The count is in real time rather than on the clock, so a day the
+        clocks go forward on - with 46 half hours - and a day they go back
+        on - with 50 - are both right.
+        """
         half = (getattr(self, "_forecast", {}) or {}).get("half_hourly_kwh") or {}
-        today = datetime.now(self.tz).date()
         out: list[float] = []
         for slot in slots:
             start = slot.get("start")
             if not start:
                 out.append(0.0)
                 continue
-            day = start.date()
+            local = start.astimezone(self.tz)
+            day = local.date()
             day_list = half.get(day.isoformat()) or []
             if not day_list:
                 out.append(0.0)
                 continue
-            # The day's list is in order, so the position in it is the slot's
-            # position in the day - which is right even on a clock-change day,
-            # where both the forecast and the prices have 46 or 50 of them.
-            same_day = [s for s in slots if s.get("start")
-                        and s["start"].date() == day]
-            try:
-                index = same_day.index(slot)
-            except ValueError:
-                index = 0
-            out.append(float(day_list[index]) if index < len(day_list) else 0.0)
+            midnight = datetime(day.year, day.month, day.day, tzinfo=self.tz)
+            index = int(round(
+                (start.astimezone(timezone.utc)
+                 - midnight.astimezone(timezone.utc)).total_seconds()
+                / (30 * 60)))
+            out.append(float(day_list[index])
+                       if 0 <= index < len(day_list) else 0.0)
         return out
 
     # -- writing --------------------------------------------------------------
@@ -573,10 +583,13 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if mode != MODE_AUTO:
             return
 
+        # The state is set before the checks below, because a cycle that
+        # decides not to write is still a cycle in automatic mode: leaving
+        # the state alone would make it read "ok" on every other cycle.
+        data["state"] = "auto"
         if self._last_write and datetime.now(self.tz) - self._last_write < WRITE_INTERVAL:
             return
         if groups == self._last_groups:
-            data["state"] = "auto"
             return
 
         await self._async_backup(current)
@@ -615,9 +628,15 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         days = int(data.get("dry_run_days", DEFAULT_DRY_RUN_DAYS))
         started = data.get("dry_run_started")
         if not started:
-            data["dry_run_started"] = datetime.now(self.tz).isoformat()
-            await self.hass.async_config_entry_update(
-                self.entry, data={**self.entry.data, "dry_run_started": started})
+            started = datetime.now(self.tz).isoformat()
+            data["dry_run_started"] = started
+            # The start of the dry run is kept in the config entry, so that
+            # it survives a restart of Home Assistant.  A clock that starts
+            # again every time the system is rebooted would never reach the
+            # seven days.
+            self.hass.config_entries.async_update_entry(
+                self.entry,
+                data={**self.entry.data, "dry_run_started": started})
             return
         try:
             began = datetime.fromisoformat(started)
@@ -631,7 +650,7 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if confidence.get("samples", 0) < 3:
             return
         data["mode"] = MODE_AUTO
-        await self.hass.async_config_entry_update(
+        self.hass.config_entries.async_update_entry(
             self.entry, data={**self.entry.data, "mode": MODE_AUTO})
 
     async def _async_backup(self, current: dict[str, Any]) -> None:
@@ -649,8 +668,18 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self.data.get("plan") or {}
 
     async def async_apply(self) -> dict[str, Any]:
-        """Write the plan that is on screen."""
+        """Write the plan that is on screen.
+
+        Only when the integration is allowed to write.  The dry run is a
+        promise that nothing is written for seven days, and a button that
+        says "Apply" must not break it.
+        """
         await self.async_refresh()
+        mode = self.data.get("mode", MODE_DRY_RUN)
+        if mode != MODE_AUTO:
+            raise WriteError(
+                "the integration is in a dry run, so nothing is written to "
+                "the inverter; turn on automatic mode to write the plan")
         groups = self.data.get("groups") or []
         if not groups:
             raise WriteError("there is no plan to apply")
@@ -674,15 +703,27 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return False
         await self.hass.async_add_executor_job(
             write, self.foxess, groups, True)
+        # What is on the inverter now is not the plan, so the next cycle
+        # must write the plan again rather than decide that nothing has
+        # changed and leave the restored schedule where it is.
+        self._last_groups = []
+        self._last_write = None
         return True
 
     async def async_set_mode(self, mode: str) -> None:
-        """Change the mode, and remember it."""
+        """Change the mode, and remember it.
+
+        Switching to a dry run starts the week again.  A pause has to hold:
+        if the clock kept running, the integration would promote itself back
+        to automatic within a minute, and the kill switch would be nothing
+        but a pause.
+        """
         data = {**self.entry.data, "mode": mode}
-        if mode == MODE_DRY_RUN and not data.get("dry_run_started"):
+        if mode == MODE_DRY_RUN:
             data["dry_run_started"] = datetime.now(self.tz).isoformat()
-        await self.hass.async_config_entry_update(self.entry, data=data)
-        self.data = {**self.data, "mode": mode}
+        self.hass.config_entries.async_update_entry(self.entry, data=data)
+        self.data = {**self.data, "mode": mode,
+                     "dry_run_started": data.get("dry_run_started")}
 
     # -- the learning ---------------------------------------------------------
 
@@ -1202,11 +1243,22 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         The forecast is judged against what the sky actually did, so it has
         to be remembered rather than fetched again - the forecast that comes
         back tomorrow is a different forecast.
+
+        A day is recorded once and then left alone.  The forecast carries
+        three weeks of history with it, and Open-Meteo's answer for a day
+        that has already happened is its re-analysis of that day, not the
+        forecast that was issued for it.  Recording that would be comparing
+        the sky with itself: the forecast would always look perfect, the
+        confidence would sit at its maximum, and the gate that stops the
+        integration selling on a bad forecast would never fire.
         """
         forecast = getattr(self, "_forecast", {}) or {}
         half = forecast.get("half_hourly_kwh") or {}
         kept = self.model.setdefault("pv_forecast", {})
+        today = datetime.now(self.tz).date().isoformat()
         for day, values in half.items():
+            if day < today or day in kept:
+                continue
             kept[day] = {str(index): value for index, value in enumerate(values)}
         # A fortnight is plenty: only yesterday is ever needed.
         if len(kept) > 14:

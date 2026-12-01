@@ -70,6 +70,10 @@ when the schedule does not appear.
    Supabase database holding two years of production and consumption. Leave
    them blank to skip it - see below for what it is for.
 
+After the setup, **Configure** on the integration changes the house's
+settings - the reserve, the array's size, the battery's limits - and the
+integration restarts itself to pick them up.
+
 An update still needs a restart, in the Marketplace as in HACS. Nothing is
 written to the inverter until the integration has been in a dry run for seven
 days, so a restart is never urgent.
@@ -177,7 +181,10 @@ forecast for today and tomorrow, the peak and whether it was kept clear, and
 the savings - what the plan is worth, and what the battery has actually
 earned this week, this month and this year.
 
-The buttons are **Plan now**, **Apply** and **Pause**.
+The buttons are **Plan now**, **Apply** and **Pause**. **Apply** writes the
+plan to the inverter, so it is only offered when the integration is in
+automatic mode; during the dry run it is greyed out, because the dry run is a
+promise that nothing is written for seven days.
 
 Every key is optional:
 
@@ -274,7 +281,8 @@ of options.
 - **There is a kill switch.** **Pause** on the card puts the integration into
   a dry run, which stops it writing immediately. The same thing can be done
   from an automation with the `foxess_agile.set_mode` service and
-  `mode: dry_run`.
+  `mode: dry_run`. A pause holds: it starts the seven days again, so the
+  integration does not put itself back into automatic a minute later.
 - **The reserve is never planned below.** Every window the planner asks for
   carries the reserve as its floor, and the program will not schedule a
   discharge that takes the battery below it - not to serve the house and not

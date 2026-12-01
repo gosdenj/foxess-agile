@@ -9,7 +9,7 @@ turns either of them into one price per half hour, in local time.
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -117,6 +117,29 @@ class BuildSlotsTest(unittest.TestCase):
                          [15.0, 15.0, 15.0])
         self.assertEqual([slot["export_p"] for slot in slots],
                          [15.0, 15.0, 15.0])
+
+    def test_the_slots_are_half_an_hour_apart_in_real_time(self):
+        """The plan is laid out along real time, not along the wall clock.
+
+        On the night the clocks go back the hour from one to two happens
+        twice, and a slot laid out on the wall clock would run an hour and
+        a half from one to the next.  On the night the clocks go forward the
+        hour from one to two does not happen at all, and the plan would run
+        backwards.
+        """
+        for label, day in (("clocks forward", datetime(2026, 3, 29)),
+                           ("clocks back", datetime(2026, 10, 25))):
+            with self.subTest(label):
+                start = datetime(day.year, day.month, day.day, tzinfo=TZ)
+                series = [row(start - timedelta(days=2),
+                              start + timedelta(days=3), 10.0)]
+                slots = tariffs.build_slots(series, series, start, 48, TZ)
+                moments = [slot["start"].astimezone(timezone.utc)
+                           for slot in slots]
+                self.assertEqual(len(set(moments)), len(moments))
+                for index in range(len(moments) - 1):
+                    gap = moments[index + 1] - moments[index]
+                    self.assertEqual(gap, timedelta(minutes=30))
 
 
 class TariffCodeTest(unittest.TestCase):

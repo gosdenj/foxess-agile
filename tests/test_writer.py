@@ -6,6 +6,7 @@ tests cover the two halves of that: turning a plan into the fewest windows
 that express it, and catching the windows the device would refuse.
 """
 
+import json
 import os
 import signal
 import sys
@@ -304,6 +305,76 @@ class FakeDevice:
         return {"groups": self.answer_with if self.answer_with is not None
                 else self.groups,
                 "properties": {}, "maxGroupCount": 96}
+
+
+class ReadBackTest(unittest.TestCase):
+    """Proving that the write took.
+
+    The device may answer with its parameters nested under ``extraParam``,
+    with them as a JSON string, or with them inlined at the top of the
+    group.  All three are the same schedule, and all three have to be
+    recognised as what was sent - otherwise a write that took is reported
+    as a write that did not.
+    """
+
+    def test_a_json_string_of_parameters_is_read_back_correctly(self):
+        """Some firmware answers with the parameters as a string."""
+        device = FakeDevice()
+        written = [group(2, 0, 4, 59)]
+        device.written = written
+        device.groups = []
+        device.answer_with = [
+            {"startHour": 2, "startMinute": 0, "endHour": 4, "endMinute": 59,
+             "workMode": "ForceCharge", "enable": 1,
+             "extraParam": json.dumps(written[0]["extraParam"])},
+        ]
+        report = writer.write(device, written)
+        self.assertTrue(report["verified"])
+
+    def test_parameters_inlined_at_the_top_are_read_back_correctly(self):
+        """Some firmware inlines them instead of nesting them."""
+        device = FakeDevice()
+        written = [group(2, 0, 4, 59)]
+        device.written = written
+        device.groups = []
+        inlined = {"startHour": 2, "startMinute": 0, "endHour": 4,
+                   "endMinute": 59, "workMode": "ForceCharge", "enable": 1}
+        inlined.update(written[0]["extraParam"])
+        device.answer_with = [inlined]
+        report = writer.write(device, written)
+        self.assertTrue(report["verified"])
+
+    def test_the_devices_own_placeholder_windows_are_not_a_mistake(self):
+        """The inverter keeps placeholder windows of its own.
+
+        They are not part of the schedule that was sent, and they are not
+        part of the schedule that is there.
+        """
+        device = FakeDevice()
+        written = [group(2, 0, 4, 59)]
+        device.written = written
+        device.groups = []
+        device.answer_with = [
+            {"startHour": 0, "startMinute": 0, "endHour": 0, "endMinute": 0,
+             "workMode": "Invalid", "enable": 0},
+            written[0],
+        ]
+        report = writer.write(device, written)
+        self.assertTrue(report["verified"])
+
+
+class ReserveTest(unittest.TestCase):
+    """The reserve is not negotiable."""
+
+    def test_the_reserve_is_never_written_below_the_setting(self):
+        """The device's declared range may raise the reserve, not lower it."""
+        settings = {"reserve_soc": 30, "max_soc": 95, "inverter_kw": 5.0,
+                    "array_kwp": 5.53,
+                    "properties": {"minsocongrid": {"range": {"min": 10,
+                                                               "max": 20}}}}
+        slots = [plan_slot(0, 2, 0, "charge", kw=5.0, fd_soc=95)]
+        groups = writer.groups_from_plan(slots, settings)
+        self.assertEqual(groups[0]["extraParam"]["minSocOnGrid"], 30)
 
 
 if __name__ == "__main__":

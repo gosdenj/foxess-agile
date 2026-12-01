@@ -69,8 +69,9 @@ def _octopus_schema(defaults: dict[str, Any]) -> vol.Schema:
     })
 
 
-def _house_schema(defaults: dict[str, Any]) -> vol.Schema:
-    return vol.Schema({
+def _house_schema(defaults: dict[str, Any],
+                  include_mode: bool = True) -> vol.Schema:
+    schema: dict[Any, Any] = {
         vol.Optional("array_kwp", default=defaults.get("array_kwp",
                                                         DEFAULT_ARRAY_KWP)): vol.Coerce(float),
         vol.Optional("tilt", default=defaults.get("tilt", DEFAULT_TILT)): vol.Coerce(int),
@@ -90,8 +91,11 @@ def _house_schema(defaults: dict[str, Any]) -> vol.Schema:
                                                           DEFAULT_DEGRADATION_P)): vol.Coerce(float),
         vol.Optional("timezone", default=defaults.get("timezone",
                                                       DEFAULT_TIMEZONE)): str,
-        vol.Optional("mode", default=defaults.get("mode", MODE_DRY_RUN)): vol.In(MODES),
-    })
+    }
+    if include_mode:
+        schema[vol.Optional("mode", default=defaults.get(
+            "mode", MODE_DRY_RUN))] = vol.In(MODES)
+    return vol.Schema(schema)
 
 
 def _history_schema(defaults: dict[str, Any]) -> vol.Schema:
@@ -319,11 +323,27 @@ class FoxESSAgileOptionsFlow(config_entries.OptionsFlow):
     """Changing the settings afterwards."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> Any:
+        """The house's settings.
+
+        The settings live in the config entry's *data*, because that is
+        where the coordinator reads them from.  An options flow writes to the
+        entry's *options*, so the entry is changed here as well - otherwise
+        changing a setting on this form would appear to work and change
+        nothing at all.
+
+        The mode is not offered here: it is the integration's own state, and
+        the switch on the card is what changes it.
+        """
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            self.hass.config_entries.async_update_entry(
+                self.config_entry,
+                data={**self.config_entry.data,
+                      **user_input})
+            return self.async_create_entry(title="", data={})
         defaults = dict(self.config_entry.data)
         return self.async_show_form(step_id="init",
-                                    data_schema=_house_schema(defaults))
+                                    data_schema=_house_schema(defaults,
+                                                              include_mode=False))
 
 
 __all__ = ["FoxESSAgileConfigFlow", "FoxESSAgileOptionsFlow", "MODE_AUTO",

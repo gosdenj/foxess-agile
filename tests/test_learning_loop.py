@@ -38,19 +38,30 @@ PV_TOTAL_VARIABLE = "PVEnergyTotal"
 BUSY_HOUR = 19
 
 
+class FakeConfigEntries:
+    """The part of Home Assistant's config entry manager the coordinator uses."""
+
+    def __init__(self):
+        self.updates = []
+
+    def async_update_entry(self, entry, *, data=None, **kwargs):
+        """Change the entry, as Home Assistant does."""
+        if data is not None:
+            entry.data = dict(data)
+        self.updates.append(dict(data or {}))
+        return True
+
+
 class FakeHass:
     """Just enough Home Assistant for the coordinator."""
 
     def __init__(self):
         self.data = {}
+        self.config_entries = FakeConfigEntries()
 
     async def async_add_executor_job(self, target, *args):
         """Run the blocking work, as the real thing does."""
         return target(*args)
-
-    async def async_config_entry_update(self, entry, data=None, **kwargs):
-        """Take the new settings."""
-        return None
 
 
 class FakeEntry:

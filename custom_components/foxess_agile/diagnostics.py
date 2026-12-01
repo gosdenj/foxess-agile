@@ -30,6 +30,7 @@ SECRET_KEYS = (
     "export_mpan",
     "meter_serial",
     "export_meter_serial",
+    "device_sn",
 )
 
 #: A key name that looks as though it holds a secret.

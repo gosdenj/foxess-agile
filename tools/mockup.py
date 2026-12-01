@@ -64,6 +64,18 @@ HOUSE_SETTINGS = {
 }
 
 
+class FakeConfigEntries:
+    """The part of Home Assistant's config entry manager the coordinator uses."""
+
+    def __init__(self) -> None:
+        self.updates: list[dict] = []
+
+    def async_update_entry(self, entry, *, data=None, **kwargs):
+        """Take note of a change to the config entry, but make none."""
+        self.updates.append(dict(data or {}))
+        return True
+
+
 class FakeHass:
     """Just enough of Home Assistant for the coordinator to run.
 
@@ -74,16 +86,12 @@ class FakeHass:
 
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
-        self.updates: list[dict] = []
+        self.config_entries = FakeConfigEntries()
 
     async def async_add_executor_job(self, func, *args):
         """Run a blocking call off the event loop."""
         return await asyncio.get_running_loop().run_in_executor(
             None, lambda: func(*args))
-
-    async def async_config_entry_update(self, entry, data=None, **kwargs):
-        """Take note of a change to the config entry, but make none."""
-        self.updates.append(dict(data or {}))
 
 
 class FakeEntry:

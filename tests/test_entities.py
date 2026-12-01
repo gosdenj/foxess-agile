@@ -55,6 +55,7 @@ class FakeCoordinator:
         self._mode = mode
         self.model = {"realisation": 1.02, "realisation_seen": 4, "days": 3}
         self.calls = []
+        self.last_update_success = True
 
     @property
     def mode(self):
@@ -408,6 +409,21 @@ class ButtonTest(unittest.TestCase):
         asyncio.run(button.FoxESSAgileRestoreBackupButton(
             backed_up, _entry()).async_press())
         self.assertEqual(backed_up.calls[-1], "restore")
+
+    def test_the_apply_button_is_only_offered_when_writing_is_allowed(self):
+        """The dry run is a promise, and the button is part of it.
+
+        The card puts the Apply button next to a sentence saying that
+        nothing is written during the dry run, so the button has to mean
+        the same thing.
+        """
+        dry = FakeCoordinator(dict(DATA), mode="dry_run")
+        self.assertFalse(
+            button.FoxESSAgileApplyButton(dry, _entry()).available)
+
+        auto = FakeCoordinator(dict(DATA), mode="auto")
+        self.assertTrue(
+            button.FoxESSAgileApplyButton(auto, _entry()).available)
 
     def test_a_refused_write_becomes_an_error_the_user_can_read(self):
         """The inverter's refusal is passed on, not swallowed."""

@@ -238,7 +238,12 @@ def groups_from_plan(plan_slots: list[dict], settings: dict[str, Any],
         if fd_pwr <= 0:
             fd_pwr = int(max(1, min(pwr_high, inverter_kw * 1000)))
         fd_soc = int(round(_clamp(window["fd_soc"], fd_low, fd_high, max_soc)))
-        reserve = int(round(_clamp(reserve_soc, soc_low, soc_high, reserve_soc)))
+        # The reserve is the user's setting, and it is not negotiable: it is
+        # what the battery keeps back for a power cut.  The device's declared
+        # range may raise it, but it may not lower it - a reserve that is
+        # quietly smaller than the one asked for is not a reserve, and the
+        # plan is made against the reserve the user gave.
+        reserve = int(max(reserve_soc, soc_low))
         if reserve > fd_soc:
             fd_soc = reserve
         ceiling = int(round(_clamp(max_soc, max_low, max_high, max_soc)))
@@ -426,8 +431,14 @@ def write(foxess: Any, groups: list[dict],
         raise WriteError(f"the schedule was written but could not be read "
                          f"back: {exc}") from exc
 
+    # The read-back is put through the same normalising as what was sent:
+    # the device may answer with the parameters nested, with them as a JSON
+    # string, or with them inlined at the top of the group, and it may hold
+    # placeholder groups of its own.  Comparing the two shapes as they came
+    # off the wire would either crash or report a write that took as a
+    # write that did not.
     written = _comparable(payload)
-    read_back = _comparable(back.get("groups") or [])
+    read_back = _comparable(normalise_groups(back.get("groups") or []))
     if written != read_back:
         raise WriteError(
             "the inverter accepted the schedule but the schedule on the "

@@ -11,3 +11,15 @@ class ConfigEntry:
         self.data = data or {}
         self.options = options or {}
         self.version = version
+        self.update_listeners = []
+        self._on_unload = []
+
+    def add_update_listener(self, listener):
+        """Listen for the entry being updated."""
+        self.update_listeners.append(listener)
+        return lambda: self.update_listeners.remove(listener)
+
+    def async_on_unload(self, func):
+        """Remember something to undo when the entry is unloaded."""
+        self._on_unload.append(func)
+        return func

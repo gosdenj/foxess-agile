@@ -10,7 +10,9 @@ days, and it keeps a 30 % reserve for power cuts.
 
 from __future__ import annotations
 
+import functools
 import logging
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
@@ -27,6 +29,18 @@ SET_MODE_SCHEMA = vol.Schema({
     vol.Required("mode"): vol.In([MODE_SUGGEST, MODE_DRY_RUN, MODE_AUTO]),
 })
 
+#: The keys in a config entry that are the integration's own bookkeeping
+#: rather than its settings.  The coordinator writes them as it works, so a
+#: change to one of them is not a reason to tear the entry down and set it
+#: up again.
+BOOKKEEPING_KEYS = ("mode", "dry_run_started")
+
+
+def _settings_of(data: dict[str, Any]) -> dict[str, Any]:
+    """The settings in a config entry's data, without the bookkeeping."""
+    return {key: value for key, value in dict(data or {}).items()
+            if key not in BOOKKEEPING_KEYS}
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set the integration up from a config entry."""
@@ -36,12 +50,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _register_services(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    entry.async_on_unload(entry.add_update_listener(functools.partial(
+        _async_update_listener, settings=_settings_of(entry.data))))
     return True
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload when the settings change."""
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry,
+                                 settings: dict[str, Any]) -> None:
+    """Reload when the settings change.
+
+    The mode, and the day the dry run started, are the integration's own
+    bookkeeping: the coordinator writes them as it works.  Reloading the
+    entry for them would take the entities down and bring them back up
+    every few minutes, for nothing.
+    """
+    if _settings_of(entry.data) == settings:
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

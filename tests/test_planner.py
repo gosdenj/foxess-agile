@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from _support import load_module
 
 planner = load_module("planner")
+writer = load_module("writer")
 
 TZ = ZoneInfo("Europe/London")
 
@@ -338,6 +339,30 @@ class GateTest(unittest.TestCase):
 
         untouched = planner.apply_gate(selling_plan(), {"veto": False})
         self.assertEqual(untouched["slots"][0]["mode"], "discharge")
+
+    def test_the_gate_leaves_the_house_able_to_buy_from_the_grid(self):
+        """A held slot may still take what it needs from the grid.
+
+        The slot was a forced discharge, which forbids the grid.  A hold
+        does not: the house may buy what the battery cannot cover.  Leaving
+        the discharge's limit behind would write a window in which the
+        house was not allowed to buy anything at all.
+        """
+        result = selling_plan()
+        dump = planner.evaluate_dump(result,
+                                     {"score": 0.0, "samples": 0,
+                                      "dump_factor": 0.5}, 5.0)
+        gated = planner.apply_gate(result, dump, 5.0)
+        planned = gated["slots"][0]
+        self.assertEqual(planned["import_limit_w"], 5000)
+
+        # And the window that would be written says the same thing.
+        settings = {"inverter_kw": 5.0, "reserve_soc": 30, "max_soc": 95,
+                    "array_kwp": 5.53, "properties": {}}
+        groups = writer.groups_from_plan(gated["slots"], settings)
+        self.assertTrue(groups)
+        for written in groups:
+            self.assertGreater(written["extraParam"]["importLimit"], 0)
 
 
 if __name__ == "__main__":

@@ -354,11 +354,10 @@ def day_slots(tariffs, import_series: list[dict], export_series: list[dict],
               start: datetime, tz) -> list[dict]:
     """The day's half hours, with the price on each side.
 
-    The shipped builder is used, and then checked: it lays the slots out
-    along the wall clock, so on the night the clocks go back it skips the
-    repeated hour and runs two slots into the next day.  When that happens
-    the day's slots are built along real time instead, with the shipped
-    price lookup still doing the pricing.
+    The shipped builder lays the slots out along real time, so a day the
+    clocks change has 46 or 50 of them rather than 48, and no moment is
+    counted twice.  The result is checked against the day that was asked
+    for, and rebuilt along real time if it ever disagrees.
     """
     local_start = start.astimezone(tz)
     following = (local_start + timedelta(days=1)).astimezone(timezone.utc)

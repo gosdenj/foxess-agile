@@ -18,6 +18,19 @@ class DataUpdateCoordinator(Generic[_DataT]):
         self.name = name
         self.update_interval = update_interval
         self.data: Any = None
+        self.last_update_success = True
+
+    async def async_refresh(self) -> None:
+        """Refresh the data.
+
+        The real coordinator calls the update method; the stub leaves the
+        data alone so that a test can put in what it wants to be read.
+        """
+        return None
+
+    async def async_config_entry_first_refresh(self) -> None:
+        """Do the first refresh."""
+        return None
 
 
 class CoordinatorEntity(Entity, Generic[_DataT]):

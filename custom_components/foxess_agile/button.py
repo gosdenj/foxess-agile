@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, MODE_AUTO
 from .coordinator import FoxESSAgileCoordinator
 from .entity import FoxESSAgileEntity
 from .writer import WriteError
@@ -61,6 +61,18 @@ class FoxESSAgileApplyButton(FoxESSAgileEntity, ButtonEntity):
                  entry: ConfigEntry) -> None:
         """Set the button up against the coordinator."""
         super().__init__(coordinator, entry, "apply")
+
+    @property
+    def available(self) -> bool:
+        """Only offered when the integration is allowed to write.
+
+        The dry run is a promise that nothing is written to the inverter for
+        seven days.  A button that writes, sitting next to a note saying
+        nothing is written, would break it.
+        """
+        if not self.coordinator.last_update_success:
+            return False
+        return self.coordinator.mode == MODE_AUTO
 
     async def async_press(self) -> None:
         """Write the plan to the inverter."""

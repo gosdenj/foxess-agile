@@ -14,7 +14,7 @@ assumes 48.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .const import DEFAULT_REGION, PEAK_HOURS
@@ -80,9 +80,15 @@ def build_slots(import_series: list[dict], export_series: list[dict],
     # the day and the window written for it takes effect straight away.
     minute = 0 if local.minute < 30 else 30
     first = local.replace(minute=minute, second=0, microsecond=0)
+    # The slots are counted in real time rather than on the wall clock.  On
+    # the day the clocks go forward the hour from one to two does not happen,
+    # and a slot added to the wall clock would land on it - and land on it
+    # twice, because the same wall-clock hour is read twice on the day the
+    # clocks go back.
+    moment = first.astimezone(timezone.utc)
     slots: list[dict] = []
     for index in range(max(0, int(count))):
-        begins = first + timedelta(minutes=30 * index)
+        begins = (moment + timedelta(minutes=30 * index)).astimezone(tz)
         slots.append({
             "index": index,
             "start": begins,

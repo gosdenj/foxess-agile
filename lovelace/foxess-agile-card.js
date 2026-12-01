@@ -1336,8 +1336,10 @@ class FoxESSAgileCard extends HTMLElement {
 
   _renderButtons(mode) {
     // Apply writes to the inverter, so it is only offered when the
-    // integration is in a mode where writing is allowed.
-    const canApply = mode === "dry_run" || mode === "auto";
+    // integration is in a mode where writing is allowed.  A dry run is a
+    // promise that nothing is written for seven days, and a button that
+    // writes must not sit next to the note that says so.
+    const canApply = mode === "auto";
     const note = mode === "dry_run"
       ? "A dry run: the plan is worked out but nothing is written until it has run for seven days."
       : mode === "suggest"

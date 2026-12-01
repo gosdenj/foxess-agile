@@ -514,7 +514,8 @@ def evaluate_dump(result: dict[str, Any], confidence: dict[str, Any],
     }
 
 
-def apply_gate(result: dict[str, Any], dump: dict[str, Any]) -> dict[str, Any]:
+def apply_gate(result: dict[str, Any], dump: dict[str, Any],
+               inverter_kw: float = 5.0) -> dict[str, Any]:
     """Apply the gate's decision to the plan.
 
     A veto turns every slot that was sending battery energy to the grid into
@@ -525,10 +526,18 @@ def apply_gate(result: dict[str, Any], dump: dict[str, Any]) -> dict[str, Any]:
     if not dump.get("veto"):
         return result
     changed = 0
+    limit = int(round(max(0.0, float(inverter_kw)) * 1000))
     for slot in result.get("slots", []):
         if slot.get("to_grid_kwh", 0.0) > 0.01:
             slot["mode"] = ACTION_HOLD_NO_EXPORT
             slot["kw"] = 0.0
+            # The slot was a forced discharge, which forbade the grid.  A
+            # hold does not: the house may take what it needs from the grid
+            # when the battery cannot cover it.  Leaving the discharge's
+            # limit behind would write a window in which the house was not
+            # allowed to buy anything - which is the opposite of what
+            # holding means, and would leave it without power.
+            slot["import_limit_w"] = limit
             slot["export_limit_w"] = 0
             slot["to_grid_kwh"] = 0.0
             changed += 1
