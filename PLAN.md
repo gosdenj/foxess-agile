@@ -1442,11 +1442,11 @@ Each test records its result in `NOTES.md`, and each one has a restore step.
 
 **The tariff is the big one, and the backtest has answered it.** You are on
 Flux today and want Agile. Run over 210 real days with the prices as they
-were published, the planner saves **£255.32** under Flux against **£198.57**
+were published, the planner saves **£255.38** under Flux against **£198.57**
 under Agile - and once the standing charges are counted, which are not the
 same on the two tariffs (Flux's import standing charge is 47.47p a day,
-Agile's is 59.26p), the house would be **£51.06 in credit** under Flux and
-**would pay £183.82** under Agile.
+Agile's is 59.26p), the house would be **£51.01 in credit** under Flux and
+**would pay £183.91** under Agile.
 
 The reason is the export peak. Flux pays **30.16p** between 16:00 and 19:00
 against an import of **16.09p** in the small hours, so a battery that buys
@@ -1523,7 +1523,7 @@ what the surplus gate is for.
 | Repository | `github.com/gosdenj/foxess-agile`, public |
 | Autonomy | `dry_run` for seven days, then `auto`, with a kill switch |
 | Reserve | **30 %** — confirmed, knowing it costs 72.5p a day against the inverter's own 10 % floor, and that it does *not* cost the evening peak |
-| Tariff | **Flux, on both sides** — confirmed; the backtest puts it £234.88 the better choice over 210 days, and Octopus has confirmed that Flux cannot be split, so the export side stays on Flux's own export rates |
+| Tariff | **Flux, on both sides** — confirmed; the backtest puts it £234.92 the better choice over 210 days, and Octopus has confirmed that Flux cannot be split, so the export side stays on Flux's own export rates |
 | Licence | **MIT** — confirmed |
 | The five live tests | **deferred**; written and ready in `tools/live_test.py`, and the integration stays read-only until they are run |
 | The house's own history | optional; the setup step and the seeding are in place, and it needs the URL, key, table and column names |

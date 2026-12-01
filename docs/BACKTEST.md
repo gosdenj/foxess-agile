@@ -15,8 +15,8 @@ whether the mechanism is worth having.
   of the period. Agile is half-hourly (10,082 rows each side); Flux is banded
   (842 import rows, 844 export rows) and is cut into half hours at the same
   price.
-- **The house:** the Octopus meter's own half-hourly readings (10,080 import
-  and 10,080 export), the inverter's own daily registers (214 days of house
+- **The house:** the Octopus meter's own half-hourly readings (10,081 import
+  and 10,081 export), the inverter's own daily registers (214 days of house
   consumption, PV yield, grid in, grid out, battery charge and discharge),
   the inverter's hourly registers where they exist, and a reanalysis of the
   sky for the shape of the sun.
@@ -27,23 +27,29 @@ whether the mechanism is worth having.
 Both tariffs were run over the same days, with the same load and the same
 sun, so the comparison is a comparison and not an accident of the weather.
 
+**The run.** These are the figures from the run of 1 December 2026. Running
+it again moves them by a penny or two - Octopus restates settled readings and
+the inverter reconciles its own registers as the days pass - and the planner
+is the same code either way, which is checked by running a settled window
+twice and comparing the output byte for byte.
+
 ## What it found
 
 | | Agile | Flux |
 |---|---:|---:|
-| The house alone, over 210 days | £299.02 | £145.74 |
-| With the planner | £100.45 | **−£109.59** |
-| Saved, over 210 days | £198.57 | **£255.32** |
+| The house alone, over 210 days | £299.19 | £145.78 |
+| With the planner | £100.62 | **−£109.60** |
+| Saved, over 210 days | £198.57 | **£255.38** |
 | Saved, a day | 94.6p | **121.6p** |
-| Imported | 2,304 kWh | 2,458 kWh |
-| Exported | 2,303 kWh | 2,490 kWh |
-| ...of it from the battery | 1,563 kWh | 1,755 kWh |
+| Imported | 2,306 kWh | 2,459 kWh |
+| Exported | 2,304 kWh | 2,493 kWh |
+| ...of it from the battery | 1,574 kWh | 1,756 kWh |
 
-Best day on Flux: 19 August, £0.35 without the battery, −£1.08 with it.
-Worst day on Flux: 23 November, £4.39 without, £3.75 with.
+Best day on Flux: 19 August, £0.34 without the battery, −£1.08 with it.
+Worst day on Flux: 23 November, £4.40 without, £3.76 with.
 
-Not one of the 210 days lost money. The worst day on Flux still saved 63p,
-and the worst day on Agile 15p.
+Not one of the 210 days lost money. The worst day on Flux still saved 64p,
+and the worst day on Agile 20p.
 
 **Flux is the better tariff by these numbers**, and by a wide margin: £57
 over seven months on the saving, and more on the bill.
@@ -94,17 +100,17 @@ either way. They are not, though, between the tariffs:
 |---|---:|---:|
 | Standing charge, import | 59.26p a day | 47.47p a day |
 | Standing charge, export | 0 | 0 |
-| Energy bought | £406.31 | £483.55 |
-| Energy sold | £346.94 | £634.30 |
+| Energy bought | £406.66 | £483.95 |
+| Energy sold | £347.20 | £634.65 |
 | Standing charges, 210 days | £124.45 | £99.69 |
-| **Net over 210 days** | **£183.82 to pay** | **£51.06 in credit** |
-| The same house with no battery | £423.47 to pay | £245.43 to pay |
-| **The battery is worth** | **£239.65** | **£296.49** |
+| **Net over 210 days** | **£183.91 to pay** | **£51.01 in credit** |
+| The same house with no battery | £423.64 to pay | £245.47 to pay |
+| **The battery is worth** | **£239.73** | **£296.48** |
 
-So on Flux the house would be **£51.06 in credit** over the seven months, and
-on Agile it would **pay £183.82**. Flux is £234.88 the better choice over
+So on Flux the house would be **£51.01 in credit** over the seven months, and
+on Agile it would **pay £183.91**. Flux is £234.92 the better choice over
 that period - about £34 a month. And on Flux the battery itself is worth
-£296.49 over those seven months, about £43 a month.
+£296.48 over those seven months, about £42 a month.
 
 The last two rows are arithmetic on the ones above: the baseline with the
 standing charges added, and the difference between the two.
@@ -169,11 +175,11 @@ and the plan it made was then played out against what actually happened.
 
 | Forecast error | Agile | Flux |
 |---|---:|---:|
-| none | 94.56p a day (100 %) | 121.58p a day (100 %) |
-| +15 % | 91.71p (97 %) | 116.72p (96 %) |
-| −15 % | 92.71p (98 %) | 116.84p (96 %) |
-| +30 % | 86.98p (92 %) | 112.18p (92 %) |
-| −30 % | 89.65p (95 %) | 109.30p (90 %) |
+| none | 94.55p a day (100 %) | 121.61p a day (100 %) |
+| +15 % | 91.68p (97 %) | 116.61p (96 %) |
+| −15 % | 92.74p (98 %) | 116.87p (96 %) |
+| +30 % | 87.00p (92 %) | 112.09p (92 %) |
+| −30 % | 89.73p (95 %) | 109.20p (90 %) |
 
 **A third of the forecast wrong still keeps 90 % of the saving.** The plan is
 not fragile: the trade it makes is a trade the *prices* make, and the prices
@@ -183,11 +189,11 @@ There is a trap here that is worth naming. The shipped backtester has a
 forecast-error knob that scales the sun and the load it is given - and then
 uses the scaled figures for the baseline as well. That measures a *different
 world*, not a wrong forecast, and it shows: the saving it reports goes **up**
-when the sun is scaled up (Flux: 121.6p a day at no error, 123.4p at +15 %,
-124.0p at +30 %). A real forecast error cannot make the saving go up. The
+when the sun is scaled up (Flux: 121.6p a day at no error, 123.5p at +15 %,
+124.1p at +30 %). A real forecast error cannot make the saving go up. The
 error is applied here where it belongs - the planner is given a wrong
 forecast, and the plan it makes is then played out against what actually
-happened - and the saving goes down, as it should: 121.6p becomes 109.3p at
+happened - and the saving goes down, as it should: 121.6p becomes 109.2p at
 −30 %, a loss of a tenth.
 
 ## The weak points, stated plainly

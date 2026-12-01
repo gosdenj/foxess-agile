@@ -309,14 +309,14 @@ actually did. The full method, the data's weak points and the numbers are in
 
 | | Agile | Flux |
 |---|---:|---:|
-| The house alone, over 210 days | £299.02 | £145.74 |
-| With the planner | £100.45 | **−£109.59** |
-| Saved, over 210 days | £198.57 | **£255.32** |
+| The house alone, over 210 days | £299.19 | £145.78 |
+| With the planner | £100.62 | **−£109.60** |
+| Saved, over 210 days | £198.57 | **£255.38** |
 | Saved, a day | 94.6p | **121.6p** |
 
 Once the standing charges are counted - which are not the same on the two
-tariffs - the house would be **£51.06 in credit** under Flux and would **pay
-£183.82** under Agile.
+tariffs - the house would be **£51.01 in credit** under Flux and would **pay
+£183.91** under Agile.
 
 The reason is not subtle. Flux pays **30.16p** for export between 16:00 and
 19:00 against an import of **16.09p** in the small hours, so a battery that
