@@ -49,20 +49,36 @@ def _scale(values: list[float], error: float) -> list[float]:
 
 def run_day(day: dict[str, Any], soc_kwh: float, capacity_kwh: float,
             settings: dict[str, Any], pv_error: float = 0.0,
-            load_error: float = 0.0) -> dict[str, Any]:
+            load_error: float = 0.0, trusted: bool = True) -> dict[str, Any]:
     """One day of the backtest.
 
     ``day`` holds the day's slots and the house's real load and sunlight for
     each of them. ``pv_error`` and ``load_error`` are the errors a forecast
     made that day would have had, as a fraction.
+
+    ``trusted`` is whether the dump gate believes the forecast.  When it does
+    not, the plan falls back to the one that would have been made if the
+    forecast had promised no sun - which is what the inverter would actually
+    be given, so the state of charge carried forward is the fallback's.
+
+    This is a bound rather than a replay.  The live gate decides from a model
+    learned by watching the sky, which a backtest over settled days cannot
+    rebuild; ``trusted=False`` is the pessimistic end, a forecast never
+    believed, and ``trusted=True`` the optimistic one.
     """
     slots = day.get("slots") or []
     load = _scale(day.get("load") or [], load_error)
     pv = _scale(day.get("pv") or [], pv_error)
     # The peak is a constraint in the shipped planner, so the backtest gives
     # it one: the plan is measured as it is actually made.
-    result = plan(slots, load, pv, soc_kwh, capacity_kwh, settings,
-                  set(peak_band(slots)))
+    band = set(peak_band(slots))
+    result = plan(slots, load, pv, soc_kwh, capacity_kwh, settings, band)
+    held = 0.0
+    if not trusted:
+        cautious = plan(slots, load, [0.0] * len(slots), soc_kwh,
+                        capacity_kwh, settings, band)
+        held = max(0.0, result["to_grid_kwh"] - cautious["to_grid_kwh"])
+        result = cautious
     without = baseline_p(slots, load, pv)
     return {
         "day": day.get("day"),
@@ -72,13 +88,15 @@ def run_day(day: dict[str, Any], soc_kwh: float, capacity_kwh: float,
         "import_kwh": result["import_kwh"],
         "export_kwh": result["export_kwh"],
         "to_grid_kwh": result["to_grid_kwh"],
+        "held_kwh": round(held, 3),
         "end_soc": result["end_soc"],
     }
 
 
 def run(days: list[dict[str, Any]], capacity_kwh: float,
         settings: dict[str, Any], soc_start_kwh: float | None = None,
-        pv_error: float = 0.0, load_error: float = 0.0) -> dict[str, Any]:
+        pv_error: float = 0.0, load_error: float = 0.0,
+        trusted: bool = True) -> dict[str, Any]:
     """The whole backtest.
 
     The battery carries its state of charge from one day to the next, because
@@ -90,7 +108,8 @@ def run(days: list[dict[str, Any]], capacity_kwh: float,
     rows: list[dict[str, Any]] = []
     for day in days or []:
         result = run_day(day, soc, capacity_kwh, settings,
-                          pv_error=pv_error, load_error=load_error)
+                          pv_error=pv_error, load_error=load_error,
+                          trusted=trusted)
         soc = capacity_kwh * result["end_soc"] / 100.0
         rows.append(result)
 
@@ -108,17 +127,19 @@ def run(days: list[dict[str, Any]], capacity_kwh: float,
         "import_kwh": round(sum(row["import_kwh"] for row in rows), 2),
         "export_kwh": round(sum(row["export_kwh"] for row in rows), 2),
         "to_grid_kwh": round(sum(row["to_grid_kwh"] for row in rows), 2),
+        "held_kwh": round(sum(row["held_kwh"] for row in rows), 2),
         "best_day": best,
         "worst_day": worst,
         "pv_error": pv_error,
         "load_error": load_error,
+        "trusted": trusted,
     }
 
 
 def compare_tariffs(days_by_tariff: dict[str, list[dict[str, Any]]],
                     capacity_kwh: float, settings: dict[str, Any],
-                    pv_error: float = 0.0,
-                    load_error: float = 0.0) -> dict[str, Any]:
+                    pv_error: float = 0.0, load_error: float = 0.0,
+                    trusted: bool = True) -> dict[str, Any]:
     """Run the same days under each tariff and put them side by side.
 
     ``days_by_tariff`` maps a tariff name to its days. The days must be the
@@ -128,7 +149,8 @@ def compare_tariffs(days_by_tariff: dict[str, list[dict[str, Any]]],
     out: dict[str, Any] = {}
     for name, days in (days_by_tariff or {}).items():
         result = run(days, capacity_kwh, settings,
-                     pv_error=pv_error, load_error=load_error)
+                     pv_error=pv_error, load_error=load_error,
+                     trusted=trusted)
         out[name] = {
             "saving_p": result["saving_p"],
             "saving_p_per_day": result["saving_p_per_day"],
@@ -136,6 +158,7 @@ def compare_tariffs(days_by_tariff: dict[str, list[dict[str, Any]]],
             "import_kwh": result["import_kwh"],
             "export_kwh": result["export_kwh"],
             "to_grid_kwh": result["to_grid_kwh"],
+            "held_kwh": result["held_kwh"],
             "days": result["days"],
         }
     if len(out) >= 2:

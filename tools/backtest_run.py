@@ -674,6 +674,22 @@ def main() -> int:
         print(f"  (the planned cost with a perfect forecast was "
               f"{base_planned:.2f}p a day)")
 
+    print("\nThe dump gate: a forecast believed, and a forecast never believed")
+    print("(the live gate decides from a model learned by watching the sky,")
+    print(" which settled days cannot rebuild - so these are the two bounds)")
+    for name in TARIFFS:
+        print(f"\n{name}")
+        print(f"  {'':18} {'saving/day':>12} {'exported':>11} "
+              f"{'from battery':>14} {'held back':>11}")
+        for label, trusted in (("forecast believed", True),
+                               ("never believed", False)):
+            row = backtest.run(by_tariff[name], CAPACITY_KWH, SETTINGS,
+                               trusted=trusted)
+            print(f"  {label:18} {row['saving_p_per_day']:>11.2f}p "
+                  f"{row['export_kwh']:>10.0f} kWh "
+                  f"{row['to_grid_kwh']:>13.0f} kWh "
+                  f"{row['held_kwh']:>10.0f} kWh")
+
     print("\nWhere the money goes in the plan")
     for name in TARIFFS:
         result = forecast_error_run(by_tariff[name], CAPACITY_KWH, SETTINGS)
@@ -771,7 +787,7 @@ def check_data(built: dict, registers: dict, grid_readings: dict,
 
 def forecast_error_run(days: list[dict], capacity_kwh: float,
                        settings: dict, pv_error: float = 0.0,
-                       load_error: float = 0.0) -> dict:
+                       load_error: float = 0.0, trusted: bool = True) -> dict:
     """The backtest with a wrong forecast, and the plan played out for real.
 
     The shipped backtester scales the sun and the load it is given, and then
@@ -784,6 +800,10 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
     step function and the shipped baseline.
 
     With no error this is the shipped backtest exactly.
+
+    ``trusted`` is whether the dump gate believes the forecast.  When it does
+    not, the plan falls back to the one made without sun, and *that* is what
+    is played out - because it is what the inverter would be given.
     """
     planner = load("planner")
     backtest = load("backtest")
@@ -811,6 +831,12 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
                        for value in truth_pv]
         result = planner.plan(slots, forecast_load, forecast_pv, soc,
                                capacity_kwh, settings, set(tariffs.peak_band(slots)))
+        if not trusted:
+            # The gate holds every dump back, so the plan falls back to the
+            # one made as if the forecast had promised no sun.
+            result = planner.plan(slots, forecast_load, [0.0] * len(slots),
+                                  soc, capacity_kwh, settings,
+                                  set(tariffs.peak_band(slots)))
 
         # Play the plan out against what actually happened.
         battery = soc
@@ -849,6 +875,7 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
         "to_grid_kwh": round(to_grid, 2),
         "pv_error": pv_error,
         "load_error": load_error,
+        "trusted": trusted,
     }
 
 
