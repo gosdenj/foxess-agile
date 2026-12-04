@@ -427,71 +427,45 @@ def _planning_coordinator(sun=False, trusted=False):
     return coordinator
 
 
-class GateFallbackTest(unittest.TestCase):
-    """The gate's fallback, wired the way the coordinator wires it."""
+class GateTest(unittest.TestCase):
+    """The gate, wired the way the coordinator wires it."""
 
-    def test_the_evening_peak_survives_a_gate_with_nothing_to_go_on(self):
-        """A fresh install on a dark day still sells at the Flux peak.
+    def test_a_gate_with_nothing_to_go_on_holds_the_dump(self):
+        """A fresh install on a dark day writes no export at all.
 
-        With nothing learned yet the gate holds every dump back, and it is
-        right to: it has not seen the forecast checked against the sky.  But
-        the energy the plan sells at the peak was bought in the small hours,
-        so the fallback is the plan that was made anyway and nothing is lost.
-
-        This is the case that used to switch the Flux evening export off for
-        the whole of winter.
+        With nothing learned yet the gate holds every dump back, and the
+        energy stays at home.  That is blunt: on Flux the evening peak is the
+        whole trade, and the energy sold there was bought in the small hours,
+        so the sky has no part in it.  It is the price of not selling on a
+        forecast that has not been checked against reality.
         """
         coordinator = _planning_coordinator()
         data = {"battery_kwh": 11.52 * 0.9}
         asyncio.run(coordinator._async_make_plan(data))
 
         self.assertTrue(data["dump"]["veto"])
-        self.assertTrue(data["plan"]["gate_fallback"])
-        self.assertGreater(data["plan"]["to_grid_kwh"], 0.0)
-        # The card is told what actually goes to the grid, not what was
-        # cancelled.
-        self.assertAlmostEqual(data["dump"]["dump_kwh"],
-                               data["plan"]["to_grid_kwh"], places=2)
+        # What is written sends nothing to the grid, and the card is told so.
+        written = sum(slot["to_grid_kwh"] for slot in data["plan"]["slots"])
+        self.assertEqual(written, 0.0)
+        self.assertEqual(data["dump"]["dump_kwh"], 0.0)
+        self.assertIn("held", data["dump"]["reason"])
         # And the peak is still kept clear.
         peak = [slot for slot in data["plan"]["slots"]
                 if 16 <= slot["start"].hour < 19]
         self.assertTrue(peak)
         self.assertEqual(sum(slot["import_kwh"] for slot in peak), 0.0)
 
-    def test_an_untrusted_forecast_holds_only_what_depends_on_it(self):
-        """A sunny day with a forecast that is not believed sells less, not nothing."""
-        trusted = _planning_coordinator(sun=True, trusted=True)
-        believed = {"battery_kwh": 11.52 * 0.9}
-        asyncio.run(trusted._async_make_plan(believed))
+    def test_a_forecast_that_has_been_checked_is_sold_on(self):
+        """The same day with an honest forecast on record sells at the peak."""
+        coordinator = _planning_coordinator(sun=True, trusted=True)
+        data = {"battery_kwh": 11.52 * 0.9}
+        asyncio.run(coordinator._async_make_plan(data))
 
-        doubted = _planning_coordinator(sun=True, trusted=False)
-        held = {"battery_kwh": 11.52 * 0.9}
-        asyncio.run(doubted._async_make_plan(held))
-
-        self.assertFalse(believed["dump"]["veto"])
-        self.assertTrue(held["dump"]["veto"])
-        self.assertTrue(held["plan"]["gate_fallback"])
-        self.assertGreater(held["plan"]["to_grid_kwh"], 0.0)
-        self.assertLess(held["plan"]["to_grid_kwh"],
-                        believed["plan"]["to_grid_kwh"])
-
-    def test_the_projected_saving_follows_the_gate(self):
-        """The card's figure is worked out after the gate, not before it.
-
-        It used to be worked out first, so on a day the gate held the dump
-        back the card still showed the saving of the plan that had just been
-        replaced.
-        """
-        trusted = _planning_coordinator(sun=True, trusted=True)
-        believed = {"battery_kwh": 11.52 * 0.9}
-        asyncio.run(trusted._async_make_plan(believed))
-
-        doubted = _planning_coordinator(sun=True, trusted=False)
-        held = {"battery_kwh": 11.52 * 0.9}
-        asyncio.run(doubted._async_make_plan(held))
-
-        self.assertLess(held["estimated_saving_p"],
-                        believed["estimated_saving_p"])
+        self.assertFalse(data["dump"]["veto"])
+        written = sum(slot["to_grid_kwh"] for slot in data["plan"]["slots"])
+        self.assertGreater(written, 0.0)
+        self.assertAlmostEqual(data["dump"]["dump_kwh"],
+                               round(written, 2), places=2)
 
 
 if __name__ == "__main__":

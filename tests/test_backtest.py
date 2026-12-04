@@ -3,8 +3,9 @@
 The backtest is what the numbers in docs/BACKTEST.md are read off, so a
 mistake here is a mistake in print.  These tests pin the part that would
 change the answer: that when the gate does not believe the forecast, what is
-measured is the plan the inverter would actually have been given, and not
-the one the gate replaced.
+measured is the plan the inverter would actually have been given - every
+dump held, and the day played out as written - and not the plan the gate
+replaced.
 """
 
 import os
@@ -72,45 +73,43 @@ class BacktestGateTest(unittest.TestCase):
         self.assertEqual(result["held_kwh"], 0.0)
         self.assertGreater(result["to_grid_kwh"], 0.0)
 
-    def test_the_fallback_is_the_plan_made_without_sun(self):
+    def test_a_forecast_never_believed_holds_the_whole_dump(self):
         """What is measured is the plan the inverter would be given.
 
         This is the whole point of putting the gate in the backtester: a
         forecast that is not believed must not be measured as though it had
         been, or the published figures describe a planner that never runs.
+        The gate holds every dump, so nothing goes to the grid from the
+        battery and the day is played out as written.
         """
+        believed = backtest.run_day(sunny(), 5.0, CAPACITY, SETTINGS)
         doubted = backtest.run_day(sunny(), 5.0, CAPACITY, SETTINGS,
                                    trusted=False)
-        plain = backtest.run_day(day(), 5.0, CAPACITY, SETTINGS)
-        self.assertEqual(doubted["planned_p"], plain["planned_p"])
-        self.assertEqual(doubted["end_soc"], plain["end_soc"])
-        self.assertEqual(doubted["to_grid_kwh"], plain["to_grid_kwh"])
+        self.assertGreater(believed["to_grid_kwh"], 0.0)
+        self.assertEqual(doubted["to_grid_kwh"], 0.0)
+        self.assertAlmostEqual(doubted["held_kwh"],
+                               round(believed["to_grid_kwh"], 2), places=2)
+        # Holding the energy costs money: the export revenue is gone.
+        self.assertGreater(doubted["planned_p"], believed["planned_p"])
 
-    def test_a_forecast_never_believed_holds_back_only_what_the_sun_pays_for(self):
-        """The dump is smaller, not gone - the stored energy is still sold.
+    def test_a_held_dump_leaves_the_energy_in_the_battery(self):
+        """The battery is where the plan that actually ran left it.
 
-        Buying from the grid does not pay on this day, so the sun is the only
-        thing there is to sell and the whole difference between the two plans
-        is the bet on it.
+        Holding the dump means the energy is still there at the end of the
+        day, which is what the next day starts from.
         """
-        prices = {"offpeak_import": 30.0, "cheap_import": 30.0, "load_kwh": 0.1}
-        believed = backtest.run_day(sunny(**prices), 9.0, CAPACITY, SETTINGS)
-        doubted = backtest.run_day(sunny(**prices), 9.0, CAPACITY, SETTINGS,
+        believed = backtest.run_day(sunny(), 5.0, CAPACITY, SETTINGS)
+        doubted = backtest.run_day(sunny(), 5.0, CAPACITY, SETTINGS,
                                    trusted=False)
-        self.assertGreater(believed["to_grid_kwh"], doubted["to_grid_kwh"])
-        self.assertGreater(doubted["to_grid_kwh"], 0.0)
-        self.assertAlmostEqual(
-            doubted["held_kwh"],
-            round(believed["to_grid_kwh"] - doubted["to_grid_kwh"], 3),
-            places=3)
+        self.assertGreater(doubted["end_soc"], believed["end_soc"])
 
-    def test_the_run_carries_the_fallback_state_forward(self):
+    def test_the_run_carries_the_held_state_forward(self):
         """The battery is where the plan that actually ran left it."""
         first = backtest.run_day(sunny(), 5.0, CAPACITY, SETTINGS,
                                  trusted=False)
         again = backtest.run_day(sunny(), CAPACITY * first["end_soc"] / 100.0,
                                  CAPACITY, SETTINGS, trusted=False)
-        # Starting from where the fallback left the battery is not starting
+        # Starting from where the held plan left the battery is not starting
         # from scratch, so the second day is a different plan.
         self.assertNotEqual(again["planned_p"], first["planned_p"])
 

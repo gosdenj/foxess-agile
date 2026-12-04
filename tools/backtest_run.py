@@ -802,8 +802,8 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
     With no error this is the shipped backtest exactly.
 
     ``trusted`` is whether the dump gate believes the forecast.  When it does
-    not, the plan falls back to the one made without sun, and *that* is what
-    is played out - because it is what the inverter would be given.
+    not, the gate holds every dump back and *that* is what is played out -
+    because it is what the inverter would be given.
     """
     planner = load("planner")
     backtest = load("backtest")
@@ -832,11 +832,11 @@ def forecast_error_run(days: list[dict], capacity_kwh: float,
         result = planner.plan(slots, forecast_load, forecast_pv, soc,
                                capacity_kwh, settings, set(tariffs.peak_band(slots)))
         if not trusted:
-            # The gate holds every dump back, so the plan falls back to the
-            # one made as if the forecast had promised no sun.
-            result = planner.plan(slots, forecast_load, [0.0] * len(slots),
-                                  soc, capacity_kwh, settings,
-                                  set(tariffs.peak_band(slots)))
+            # The gate holds every dump back, so the slots the inverter would
+            # be given are the held ones.
+            result = planner.apply_gate(
+                result, {"veto": True},
+                float(settings.get("inverter_kw", 5.0)))
 
         # Play the plan out against what actually happened.
         battery = soc

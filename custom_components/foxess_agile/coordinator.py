@@ -452,30 +452,16 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # How the forecast has been doing at those hours, for the card.
         dump["slot_trust"] = round(float(trust.get("ratio", 0.0)), 3)
 
-        # A veto falls back to the plan that would have been made if the
-        # forecast had promised no sun: it sells what does not rest on the
-        # weather and keeps the rest.  It is only worked out when the gate
-        # actually fires, which on a dark day is every cycle and on a bright
-        # one almost never.
-        fallback = None
-        if dump.get("veto"):
-            fallback = await self.hass.async_add_executor_job(
-                plan, priced_slots, load, [0.0] * len(priced_slots),
-                soc_kwh, self.capacity, self._settings(), set(band))
-        result = apply_gate(result, dump, self._settings()["inverter_kw"],
-                            fallback)
+        # A veto holds the dump back: every slot that was sending battery
+        # energy to the grid becomes a slot that keeps it.
+        result = apply_gate(result, dump, self._settings()["inverter_kw"])
 
         # What actually goes to the grid now, and why - the card reads both.
         if dump.get("veto"):
             exported = sum(slot.get("to_grid_kwh", 0.0)
                            for slot in result.get("slots") or [])
             dump["dump_kwh"] = round(exported, 2)
-            if result.get("gate_fallback"):
-                dump["reason"] = (
-                    f"{dump['reason']}; the plan was made without the sun, "
-                    f"and {exported:.1f} kWh still goes to the grid")
-            else:
-                dump["reason"] = f"{dump['reason']}; the dump was held"
+            dump["reason"] = f"{dump['reason']}; the dump was held"
 
         # What the plan is worth against doing nothing.  The baseline is the
         # same house without a battery, measured with the forecast, so the

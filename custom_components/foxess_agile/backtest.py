@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .planner import plan
+from .const import ACTION_HOLD
+from .planner import apply_gate, plan, step
 from .savings import baseline_cost
 from .tariffs import peak_band
 
@@ -47,6 +48,61 @@ def _scale(values: list[float], error: float) -> list[float]:
     return [max(0.0, value * (1.0 + error)) for value in values]
 
 
+def _play_out(slots: list[dict], load: list[float], pv: list[float],
+              result: dict[str, Any], soc_kwh: float, capacity_kwh: float,
+              settings: dict[str, Any]) -> dict[str, Any]:
+    """What the plan that is actually written costs when the day is played out.
+
+    The gate patches slots after the plan has been made, so the plan's own
+    totals still describe the plan that was replaced.  Measuring what the
+    inverter would really have been given means playing the written slots
+    forward, which is what this does.
+
+    A slot the battery cannot cover is played as the house buying what it
+    needs from the grid, because that is what happens.
+    """
+    params = {
+        "capacity": max(0.1, float(capacity_kwh)),
+        "reserve_soc": float(settings.get("reserve_soc", 30)),
+        "max_soc": float(settings.get("max_soc", 95)),
+        "inverter_kw": float(settings.get("inverter_kw", 5.0)),
+        "degradation_p": float(settings.get("degradation_p", 1.0)),
+    }
+    written = result.get("slots") or []
+    battery = soc_kwh
+    cost_p = 0.0
+    total_import = 0.0
+    total_export = 0.0
+    total_to_grid = 0.0
+    for position, slot in enumerate(slots):
+        planned = written[position] if position < len(written) else {}
+        action = {"mode": planned.get("mode", ACTION_HOLD),
+                  "kw": planned.get("kw", 0.0)}
+        used = load[position] if position < len(load) else 0.0
+        made = pv[position] if position < len(pv) else 0.0
+        flows = step(battery, used, made, action, params)
+        if flows is None:
+            flows = {"battery": battery, "import": used, "export": 0.0,
+                     "to_grid": 0.0, "charged": 0.0}
+        import_price = float(slot.get("import_p") or 0.0)
+        export_price = float(slot.get("export_p") or 0.0)
+        cost_p += (import_price * flows["import"]
+                   - export_price * flows["export"]
+                   + params["degradation_p"] * flows["charged"])
+        total_import += flows["import"]
+        total_export += flows["export"]
+        total_to_grid += flows["to_grid"]
+        battery = flows["battery"]
+    return {
+        "slots": written,
+        "cost_p": round(cost_p, 2),
+        "import_kwh": round(total_import, 3),
+        "export_kwh": round(total_export, 3),
+        "to_grid_kwh": round(total_to_grid, 3),
+        "end_soc": round(battery / params["capacity"] * 100.0, 1),
+    }
+
+
 def run_day(day: dict[str, Any], soc_kwh: float, capacity_kwh: float,
             settings: dict[str, Any], pv_error: float = 0.0,
             load_error: float = 0.0, trusted: bool = True) -> dict[str, Any]:
@@ -57,9 +113,9 @@ def run_day(day: dict[str, Any], soc_kwh: float, capacity_kwh: float,
     made that day would have had, as a fraction.
 
     ``trusted`` is whether the dump gate believes the forecast.  When it does
-    not, the plan falls back to the one that would have been made if the
-    forecast had promised no sun - which is what the inverter would actually
-    be given, so the state of charge carried forward is the fallback's.
+    not, the gate holds every dump back - including the ones the weather has
+    no part in - and the plan the inverter would really have been given is
+    the one that is measured and carried forward.
 
     This is a bound rather than a replay.  The live gate decides from a model
     learned by watching the sky, which a backtest over settled days cannot
@@ -75,10 +131,11 @@ def run_day(day: dict[str, Any], soc_kwh: float, capacity_kwh: float,
     result = plan(slots, load, pv, soc_kwh, capacity_kwh, settings, band)
     held = 0.0
     if not trusted:
-        cautious = plan(slots, load, [0.0] * len(slots), soc_kwh,
-                        capacity_kwh, settings, band)
-        held = max(0.0, result["to_grid_kwh"] - cautious["to_grid_kwh"])
-        result = cautious
+        gated = apply_gate(result, {"veto": True},
+                           float(settings.get("inverter_kw", 5.0)))
+        held = float(gated.get("vetoed_kwh") or 0.0)
+        result = _play_out(slots, load, pv, gated, soc_kwh, capacity_kwh,
+                           settings)
     without = baseline_p(slots, load, pv)
     return {
         "day": day.get("day"),

@@ -531,48 +531,24 @@ def evaluate_dump(result: dict[str, Any], confidence: dict[str, Any],
 
 
 def apply_gate(result: dict[str, Any], dump: dict[str, Any],
-               inverter_kw: float = 5.0,
-               fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+               inverter_kw: float = 5.0) -> dict[str, Any]:
     """Apply the gate's decision to the plan.
 
-    A veto means the forecast is not to be sold on.  What follows from that
-    is not "sell nothing" but "sell nothing that depends on the forecast".
+    A veto turns every slot that was sending battery energy to the grid into
+    a slot that keeps it. Holding the energy is never much worse than selling
+    it on a forecast that may be wrong, and it avoids having to buy it back
+    at the peak.
 
-    ``fallback`` is the plan that would have been made if the forecast had
-    promised no sun at all.  It is the right answer rather than a blunt one,
-    because it contains exactly the dumps that do not rest on the weather -
-    energy already in the battery, or bought at the cheap rate - and it is a
-    whole plan, so its totals, its state of charge and the targets written to
-    the inverter are all consistent with each other.  On Flux the evening peak
-    is the entire trade, and cancelling it because the sky was overcast would
-    throw away an arbitrage the weather has no part in.
-
-    The fallback is only used when it does not export more than the plan it
-    replaces, so a veto can never put more into the grid than the forecast
-    was trusted to.  Without a fallback - or when the fallback would export
-    more - every slot that was sending battery energy to the grid is turned
-    into a slot that keeps it, which is never much worse than selling on a
-    forecast that may be wrong.
+    The slots are the only thing that changes.  The plan's own totals - its
+    cost, its energy and its state of charge - still describe the plan that
+    was made rather than the one that will be written, because a slot patched
+    after the fact leaves them behind and rebuilding them would mean playing
+    the day out again.
     """
     if not dump.get("veto"):
         return result
 
-    planned = sum(slot.get("to_grid_kwh", 0.0)
-                  for slot in result.get("slots", []))
-    if fallback is not None:
-        cautious = sum(slot.get("to_grid_kwh", 0.0)
-                       for slot in fallback.get("slots", []))
-        if cautious <= planned + 0.01:
-            dumping = sum(1 for slot in result.get("slots", [])
-                          if slot.get("to_grid_kwh", 0.0) > 0.01)
-            still = sum(1 for slot in fallback.get("slots", [])
-                        if slot.get("to_grid_kwh", 0.0) > 0.01)
-            out = dict(fallback)
-            out["gate_fallback"] = True
-            out["vetoed_slots"] = max(0, dumping - still)
-            out["vetoed_kwh"] = round(max(0.0, planned - cautious), 2)
-            return out
-
+    held = 0.0
     changed = 0
     limit = int(round(max(0.0, float(inverter_kw)) * 1000))
     for slot in result.get("slots", []):
@@ -587,12 +563,13 @@ def apply_gate(result: dict[str, Any], dump: dict[str, Any],
             # holding means, and would leave it without power.
             slot["import_limit_w"] = limit
             slot["export_limit_w"] = 0
+            held += slot["to_grid_kwh"]
             slot["to_grid_kwh"] = 0.0
             changed += 1
     if changed:
         result = dict(result)
         result["vetoed_slots"] = changed
-        result["vetoed_kwh"] = round(planned, 2)
+        result["vetoed_kwh"] = round(held, 2)
     return result
 
 

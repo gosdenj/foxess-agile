@@ -399,60 +399,6 @@ class GateTest(unittest.TestCase):
         for written in groups:
             self.assertGreater(written["extraParam"]["importLimit"], 0)
 
-    def test_a_veto_falls_back_to_the_plan_made_without_sun(self):
-        """A veto sells what does not rest on the forecast and keeps the rest.
-
-        The sunny plan dumps 2.5 kWh and the plan made without sun dumps
-        1.88 kWh, so 0.62 kWh of the dump is a bet on the weather and 1.88
-        kWh is not.  A veto should take the second and hold the first.
-        """
-        sunny = plan([slot(0, 20, 30)], pv=[1.0], soc=5.0)
-        without = plan([slot(0, 20, 30)], soc=5.0)
-        self.assertGreater(sunny["to_grid_kwh"], without["to_grid_kwh"])
-
-        gated = planner.apply_gate(sunny, {"veto": True}, 5.0, without)
-        self.assertTrue(gated["gate_fallback"])
-        self.assertAlmostEqual(gated["to_grid_kwh"], without["to_grid_kwh"],
-                               places=3)
-        self.assertAlmostEqual(
-            gated["vetoed_kwh"],
-            round(sunny["to_grid_kwh"] - without["to_grid_kwh"], 2), places=2)
-
-    def test_a_dump_the_weather_has_no_part_in_survives_a_veto(self):
-        """This is the Flux winter case, and it is the whole point.
-
-        On a dark day the gate has nothing to go on - no sun at the hours
-        being dumped - and says so.  But the energy was bought in the small
-        hours to sell in the evening, and the sky has no part in that trade.
-        The fallback is the plan that was made anyway, so nothing is lost.
-        """
-        result = plan([slot(0, 20, 30)], soc=5.0)
-        dump = planner.evaluate_dump(
-            result, {"score": 0.9, "samples": 10, "dump_factor": 1.0}, 0.0)
-        self.assertTrue(dump["veto"])
-
-        gated = planner.apply_gate(result, dump, 5.0, plan([slot(0, 20, 30)],
-                                                           soc=5.0))
-        self.assertTrue(gated["gate_fallback"])
-        self.assertAlmostEqual(gated["to_grid_kwh"], result["to_grid_kwh"],
-                               places=3)
-
-    def test_a_fallback_that_would_export_more_is_refused(self):
-        """A veto can never put more into the grid than the forecast was trusted to.
-
-        If the cautious plan is handed a fallback that exports more than it
-        does, substituting it would turn a veto into a bigger sale - the
-        opposite of what the gate is for.  So the dump is held instead.
-        """
-        sunny = plan([slot(0, 20, 30)], pv=[1.0], soc=5.0)
-        without = plan([slot(0, 20, 30)], soc=5.0)
-        self.assertGreater(sunny["to_grid_kwh"], without["to_grid_kwh"])
-
-        gated = planner.apply_gate(without, {"veto": True}, 5.0, sunny)
-        self.assertFalse(gated.get("gate_fallback"))
-        self.assertEqual(gated["slots"][0]["mode"], "hold_no_export")
-        self.assertEqual(gated["slots"][0]["to_grid_kwh"], 0.0)
-
 
 if __name__ == "__main__":
     unittest.main()
