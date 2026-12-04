@@ -374,5 +374,125 @@ class ForecastRecordTest(unittest.TestCase):
         self.assertEqual(coordinator.model["pv_forecast"][today], {"0": 1.0})
 
 
+def _flux_bands(import_side=True):
+    """A few days of Flux's bands, as Octopus publishes them.
+
+    Flux is banded rather than half-hourly, and the planner asks the series
+    about each moment rather than walking it in step.
+    """
+    rows = []
+    today = datetime.now(TZ).date()
+    for offset in (-1, 0, 1, 2):
+        day = today + timedelta(days=offset)
+        midnight = datetime(day.year, day.month, day.day, 0, 0, tzinfo=TZ)
+        for start_hour, end_hour, import_p, export_p in (
+                (0, 2, 24.54, 7.35),
+                (2, 5, 16.09, 7.35),
+                (5, 16, 24.54, 7.35),
+                (16, 19, 37.20, 30.16),
+                (19, 24, 24.54, 7.35)):
+            rows.append({
+                "from": midnight + timedelta(hours=start_hour),
+                "to": midnight + timedelta(hours=end_hour),
+                "p_kwh": import_p if import_side else export_p,
+            })
+    return rows
+
+
+def _sunny_forecast():
+    """A day of sun, by half hour, for today and tomorrow."""
+    half = [0.0] * 48
+    for index in range(12, 40):
+        half[index] = 0.8
+    today = datetime.now(TZ).date()
+    return {"half_hourly_kwh": {
+        today.isoformat(): list(half),
+        (today + timedelta(days=1)).isoformat(): list(half),
+    }}
+
+
+def _planning_coordinator(sun=False, trusted=False):
+    """A coordinator that can be asked for a plan without being polled."""
+    coordinator = _coordinator()
+    coordinator.data = {"battery_capacity": 11.52}
+    coordinator._series = {"import": _flux_bands(True),
+                           "export": _flux_bands(False)}
+    coordinator._forecast = _sunny_forecast() if sun \
+        else {"half_hourly_kwh": {}}
+    if trusted:
+        # A forecast that has been checked against the sky and found honest.
+        coordinator.model["realisation"] = 1.0
+        coordinator.model["realisation_seen"] = 10
+        coordinator.model["realisation_spread"] = 0.0
+    return coordinator
+
+
+class GateFallbackTest(unittest.TestCase):
+    """The gate's fallback, wired the way the coordinator wires it."""
+
+    def test_the_evening_peak_survives_a_gate_with_nothing_to_go_on(self):
+        """A fresh install on a dark day still sells at the Flux peak.
+
+        With nothing learned yet the gate holds every dump back, and it is
+        right to: it has not seen the forecast checked against the sky.  But
+        the energy the plan sells at the peak was bought in the small hours,
+        so the fallback is the plan that was made anyway and nothing is lost.
+
+        This is the case that used to switch the Flux evening export off for
+        the whole of winter.
+        """
+        coordinator = _planning_coordinator()
+        data = {"battery_kwh": 11.52 * 0.9}
+        asyncio.run(coordinator._async_make_plan(data))
+
+        self.assertTrue(data["dump"]["veto"])
+        self.assertTrue(data["plan"]["gate_fallback"])
+        self.assertGreater(data["plan"]["to_grid_kwh"], 0.0)
+        # The card is told what actually goes to the grid, not what was
+        # cancelled.
+        self.assertAlmostEqual(data["dump"]["dump_kwh"],
+                               data["plan"]["to_grid_kwh"], places=2)
+        # And the peak is still kept clear.
+        peak = [slot for slot in data["plan"]["slots"]
+                if 16 <= slot["start"].hour < 19]
+        self.assertTrue(peak)
+        self.assertEqual(sum(slot["import_kwh"] for slot in peak), 0.0)
+
+    def test_an_untrusted_forecast_holds_only_what_depends_on_it(self):
+        """A sunny day with a forecast that is not believed sells less, not nothing."""
+        trusted = _planning_coordinator(sun=True, trusted=True)
+        believed = {"battery_kwh": 11.52 * 0.9}
+        asyncio.run(trusted._async_make_plan(believed))
+
+        doubted = _planning_coordinator(sun=True, trusted=False)
+        held = {"battery_kwh": 11.52 * 0.9}
+        asyncio.run(doubted._async_make_plan(held))
+
+        self.assertFalse(believed["dump"]["veto"])
+        self.assertTrue(held["dump"]["veto"])
+        self.assertTrue(held["plan"]["gate_fallback"])
+        self.assertGreater(held["plan"]["to_grid_kwh"], 0.0)
+        self.assertLess(held["plan"]["to_grid_kwh"],
+                        believed["plan"]["to_grid_kwh"])
+
+    def test_the_projected_saving_follows_the_gate(self):
+        """The card's figure is worked out after the gate, not before it.
+
+        It used to be worked out first, so on a day the gate held the dump
+        back the card still showed the saving of the plan that had just been
+        replaced.
+        """
+        trusted = _planning_coordinator(sun=True, trusted=True)
+        believed = {"battery_kwh": 11.52 * 0.9}
+        asyncio.run(trusted._async_make_plan(believed))
+
+        doubted = _planning_coordinator(sun=True, trusted=False)
+        held = {"battery_kwh": 11.52 * 0.9}
+        asyncio.run(doubted._async_make_plan(held))
+
+        self.assertLess(held["estimated_saving_p"],
+                        believed["estimated_saving_p"])
+
+
 if __name__ == "__main__":
     unittest.main()

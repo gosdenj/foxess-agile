@@ -436,14 +436,6 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             plan, priced_slots, load, pv, soc_kwh, self.capacity,
             self._settings(), set(band))
 
-        # What the plan is worth against doing nothing.  The baseline is the
-        # same house without a battery, measured with the forecast, so the
-        # number moves with the plan instead of standing still.
-        data["estimated_saving_p"] = round(savings.projected_saving(
-            [float(slot.get("import_p") or 0.0) for slot in priced_slots],
-            [float(slot.get("export_p") or 0.0) for slot in priced_slots],
-            load, pv, float(result.get("cost_p") or 0.0)), 1)
-
         # The surplus is the surplus at the hours the plan wants to dump, not
         # over the whole day. A sunny morning does not make a cloudy export
         # window safe, and a day with no export window at all has no surplus
@@ -459,7 +451,41 @@ class FoxESSAgileCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         dump = evaluate_dump(result, confidence, surplus, trust)
         # How the forecast has been doing at those hours, for the card.
         dump["slot_trust"] = round(float(trust.get("ratio", 0.0)), 3)
-        result = apply_gate(result, dump, self._settings()["inverter_kw"])
+
+        # A veto falls back to the plan that would have been made if the
+        # forecast had promised no sun: it sells what does not rest on the
+        # weather and keeps the rest.  It is only worked out when the gate
+        # actually fires, which on a dark day is every cycle and on a bright
+        # one almost never.
+        fallback = None
+        if dump.get("veto"):
+            fallback = await self.hass.async_add_executor_job(
+                plan, priced_slots, load, [0.0] * len(priced_slots),
+                soc_kwh, self.capacity, self._settings(), set(band))
+        result = apply_gate(result, dump, self._settings()["inverter_kw"],
+                            fallback)
+
+        # What actually goes to the grid now, and why - the card reads both.
+        if dump.get("veto"):
+            exported = sum(slot.get("to_grid_kwh", 0.0)
+                           for slot in result.get("slots") or [])
+            dump["dump_kwh"] = round(exported, 2)
+            if result.get("gate_fallback"):
+                dump["reason"] = (
+                    f"{dump['reason']}; the plan was made without the sun, "
+                    f"and {exported:.1f} kWh still goes to the grid")
+            else:
+                dump["reason"] = f"{dump['reason']}; the dump was held"
+
+        # What the plan is worth against doing nothing.  The baseline is the
+        # same house without a battery, measured with the forecast, so the
+        # number moves with the plan instead of standing still.  It is worked
+        # out after the gate, so it describes the plan that will be written
+        # rather than the one the gate has just replaced.
+        data["estimated_saving_p"] = round(savings.projected_saving(
+            [float(slot.get("import_p") or 0.0) for slot in priced_slots],
+            [float(slot.get("export_p") or 0.0) for slot in priced_slots],
+            load, pv, float(result.get("cost_p") or 0.0)), 1)
 
         data["plan"] = result
         data["dump"] = dump

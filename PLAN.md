@@ -717,14 +717,24 @@ dump only wins where the house does not.
 4. **The house will not want it.** The predicted load across the export window
    and the hours after it is covered by the battery without this energy.
 
-**If the forecast is not favourable**, condition 2 or 3 fails and the planner
-falls back to the alternative: buy cheap in the 02:00–05:00 band and hold for
-the evening, which is +37.20p per kWh of avoided import and does not depend on
-the sun at all.
+**If the forecast is not favourable**, condition 2 or 3 fails and the plan
+falls back to the one that would have been made if the forecast had promised
+no sun at all. That plan sells only what does not rest on the weather —
+energy already in the battery, or bought in the 02:00–05:00 band — and keeps
+the rest. On Flux the evening peak is the whole trade, so cancelling it
+because the sky was overcast would throw away an arbitrage the weather has
+no part in; the fallback is what stops that happening, and it is a whole
+plan rather than a set of patched slots, so its totals, its state of charge
+and the targets written to the inverter all agree with each other.
+
+The fallback is used only when it does not export more than the plan it
+replaces, so a veto can never put more into the grid than the forecast was
+trusted to. When it would, or when there is no fallback, every slot that was
+sending battery energy to the grid is turned into a slot that keeps it.
 
 That is the whole of "only when the solar forecast is favourable": the dump is
-the bonus play, the evening is the dependable one, and the gate decides which
-one is on.
+the bonus play, the evening is the dependable one, and the gate decides how
+much of each is on.
 
 ### 4.6 The learning model
 
