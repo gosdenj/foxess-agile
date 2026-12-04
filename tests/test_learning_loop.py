@@ -126,6 +126,32 @@ def _register(values):
     return list(values) + [0.0] * 31
 
 
+def _yesterday():
+    """The day the coordinator teaches the model about."""
+    return datetime.now(TZ).date() - timedelta(days=1)
+
+
+def _month_key():
+    """The calendar month that day falls in.
+
+    The fake inverter answers with the register for whatever month it is
+    asked about, and the coordinator keys the level by that month.  A month
+    written into a test is therefore right only until the calendar moves
+    on, which is how three of these came to fail on 1 December.
+    """
+    return _yesterday().strftime("%m")
+
+
+def _month_start():
+    """Midnight on the first of the month the model has a level for.
+
+    A whole day from here stays inside that month, so the forecast is
+    measured against the level the model actually has.
+    """
+    yesterday = _yesterday()
+    return datetime(yesterday.year, yesterday.month, 1, 0, 0, tzinfo=TZ)
+
+
 def _coordinator(hours=None, daily=None):
     """A coordinator wired to the fakes above."""
     entry = FakeEntry({"foxess_api_key": "key", "device_sn": "sn"})
@@ -212,24 +238,28 @@ class LearningLevelTest(unittest.TestCase):
         coordinator = _coordinator(_hours(), _register([18.4] * 31))
         asyncio.run(coordinator._async_learn_from_readings())
         # The register's average for the month is the level.
-        self.assertAlmostEqual(coordinator.model["monthly"]["11"],
+        self.assertAlmostEqual(coordinator.model["monthly"][_month_key()],
                                18.4, places=3)
         # The day was 18.4 against a level of 18.4.
         self.assertAlmostEqual(coordinator.model["scale"], 1.0, places=3)
 
     def test_a_month_the_history_does_not_know_is_filled_in(self):
         """The inverter's register knows the month the history has not told."""
-        coordinator = _coordinator(_hours(), _register([18.4, 20.0, 16.0]))
+        values = [18.4, 20.0, 16.0]
+        coordinator = _coordinator(_hours(), _register(values))
         asyncio.run(coordinator._async_learn_from_readings())
-        self.assertAlmostEqual(coordinator.model["monthly"]["11"],
-                               18.13, places=2)
+        # The register reports the month to date, so the level is the mean of
+        # the days that have happened - however many that is today.
+        days = values[:_yesterday().day]
+        self.assertAlmostEqual(coordinator.model["monthly"][_month_key()],
+                               sum(days) / len(days), places=2)
 
     def test_a_level_the_history_knows_is_left_alone(self):
         """The history's two years beat the register's one month."""
         coordinator = _coordinator(_hours(), _register([18.4] * 31))
-        coordinator.model["monthly"] = {"11": 20.8}
+        coordinator.model["monthly"] = {_month_key(): 20.8}
         asyncio.run(coordinator._async_learn_from_readings())
-        self.assertAlmostEqual(coordinator.model["monthly"]["11"],
+        self.assertAlmostEqual(coordinator.model["monthly"][_month_key()],
                                20.8, places=3)
 
     def test_the_forecast_adds_up_to_the_month(self):
@@ -244,7 +274,7 @@ class LearningLevelTest(unittest.TestCase):
         state = coordinator.model
 
         slots = []
-        start = datetime(2026, 11, 27, 0, 0, tzinfo=TZ)
+        start = _month_start()
         for index in range(48):
             moment = start + timedelta(minutes=30 * index)
             slots.append({"start": moment, "end": moment + timedelta(minutes=30)})
@@ -255,7 +285,7 @@ class LearningLevelTest(unittest.TestCase):
         """The house's power is in the evening, and so is the forecast."""
         coordinator = _coordinator(_hours(), _register([18.4] * 31))
         asyncio.run(coordinator._async_learn_from_readings())
-        start = datetime(2026, 11, 27, 0, 0, tzinfo=TZ)
+        start = _month_start()
         slots = [{"start": start + timedelta(minutes=30 * index)}
                  for index in range(48)]
         forecast = learning.load_forecast(coordinator.model, slots, TZ)
