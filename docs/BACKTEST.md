@@ -27,42 +27,36 @@ whether the mechanism is worth having.
 Both tariffs were run over the same days, with the same load and the same
 sun, so the comparison is a comparison and not an accident of the weather.
 
-**The run.** These are the figures from the run of 1 December 2026. Running
-it again moves them by a penny or two - Octopus restates settled readings and
-the inverter reconciles its own registers as the days pass - and the planner
-is the same code either way, which is checked by running a settled window
-twice and comparing the output byte for byte.
-
-> **These figures are out of date.** The planner's discharge arithmetic was
-> corrected after this run: it used to remove 0.94 kWh from the battery for
-> every kWh the grid received, when it should remove 1/0.94, so it believed
-> the round trip was lossless and that a full discharge would deliver 7.97 kWh
-> instead of 7.04 kWh. Every measured figure below - the savings, the import
-> and export totals, the battery's share of the export, the peak-clear counts
-> and the forecast-error table - was produced by the planner as it was before
-> that correction and has not been re-run. The prices, the tariff comparison
-> and the reasoning are unaffected; the numbers need measuring again.
+**The run.** These are the figures from the run of 4 December 2026, made with
+the planner as it ships now. Running it again moves them by a penny or two -
+Octopus restates settled readings and the inverter reconciles its own
+registers as the days pass - and the planner is the same code either way,
+which is checked by running a settled window twice and comparing the output
+byte for byte.
 
 ## What it found
 
 | | Agile | Flux |
 |---|---:|---:|
 | The house alone, over 210 days | £299.19 | £145.78 |
-| With the planner | £100.62 | **−£109.60** |
-| Saved, over 210 days | £198.57 | **£255.38** |
-| Saved, a day | 94.6p | **121.6p** |
-| Imported | 2,306 kWh | 2,459 kWh |
-| Exported | 2,304 kWh | 2,493 kWh |
-| ...of it from the battery | 1,574 kWh | 1,756 kWh |
+| With the planner | £122.63 | **−£56.00** |
+| Saved, over 210 days | £176.56 | **£201.77** |
+| Saved, a day | 84.1p | **96.1p** |
+| Imported | 2,180 kWh | 2,228 kWh |
+| Exported | 2,019 kWh | 2,095 kWh |
+| ...of it from the battery | 1,172 kWh | 1,216 kWh |
 
-Best day on Flux: 19 August, £0.34 without the battery, −£1.08 with it.
-Worst day on Flux: 23 November, £4.40 without, £3.76 with.
+Best day on Flux: 4 October, £1.65 without the battery, £0.46 with it - a
+saving of £1.19. Worst day on Flux: 26 November, £3.39 without, £2.92 with.
 
-Not one of the 210 days lost money. The worst day on Flux still saved 64p,
-and the worst day on Agile 20p.
+**Not one of the 210 days lost money on Flux.** The worst still saved 47p. On
+Agile seven days did lose money, the worst of them 17 August, when the house
+was already £0.71 in credit without a battery and the plan spent 60p of that
+credit buying energy it did not need. The best day on Agile was 20 September,
+£3.31 better with the battery than without.
 
-**Flux is the better tariff by these numbers**, and by a wide margin: £57
-over seven months on the saving, and more on the bill.
+**Flux is the better tariff by these numbers**: £25 over seven months on the
+saving alone, and a great deal more once the standing charges are counted.
 
 ### What "the house alone" means
 
@@ -83,7 +77,8 @@ corrected run.
 
 The battery is 11.52 kWh with a 30 % reserve, so 7.49 kWh of it is available
 to send to the grid - about 7.04 kWh once the discharge losses are counted.
-Yet the plan sends **11.88 kWh** to the grid on the brightest July days.
+Yet the plan sends **8.75 kWh** from the battery on the brightest July days,
+and 22.81 kWh to the grid in total.
 
 That is not energy out of nowhere. On a 27 kWh day the array fills the
 battery again in the afternoon, and the evening dump is of *fresh sun* rather
@@ -110,26 +105,30 @@ either way. They are not, though, between the tariffs:
 |---|---:|---:|
 | Standing charge, import | 59.26p a day | 47.47p a day |
 | Standing charge, export | 0 | 0 |
-| Energy bought | £406.66 | £483.95 |
-| Energy sold | £347.20 | £634.65 |
+| Energy bought | £374.92 | £423.32 |
+| Energy sold | £291.64 | £517.62 |
+| Battery wear, at 1p a kWh charged | £39.35 | £38.30 |
 | Standing charges, 210 days | £124.45 | £99.69 |
-| **Net over 210 days** | **£183.91 to pay** | **£51.01 in credit** |
+| **Net over 210 days** | **£247.08 to pay** | **£43.69 to pay** |
 | The same house with no battery | £423.64 to pay | £245.47 to pay |
-| **The battery is worth** | **£239.73** | **£296.48** |
+| **The battery is worth** | **£176.56** | **£201.78** |
 
-So on Flux the house would be **£51.01 in credit** over the seven months, and
-on Agile it would **pay £183.91**. Flux is £234.92 the better choice over
-that period - about £34 a month. And on Flux the battery itself is worth
-£296.48 over those seven months, about £42 a month.
+So on Flux the house would **pay £43.69** over the seven months, and on Agile
+it would **pay £247.08**. Flux is £203.39 the better choice over that period -
+about £29 a month. And on Flux the battery itself is worth £201.78 over those
+seven months, about £29 a month.
 
 The last two rows are arithmetic on the ones above: the baseline with the
-standing charges added, and the difference between the two.
+standing charges added, and the difference between the two. The wear row is
+what makes the table add up to the "with the planner" figure above it - the
+planner charges a penny for every kilowatt hour it puts into the battery, so
+the energy bought, the energy sold and the wear together are the plan's cost.
 
 The reason is not subtle. Flux's export peak pays **30.16p** between 16:00
 and 19:00, while its cheapest import is **16.09p** between 02:00 and 05:00.
 A battery that buys in the small hours and sells in the evening makes 14.07p
-a kWh, before the round trip's losses and the battery's wear - about 11p a
-kWh, net. Agile's export tracks the wholesale market and is usually well
+a kWh before the round trip's losses, and **11.95p a kWh net** once they are
+counted. Agile's export tracks the wholesale market and is usually well
 below its own import rate at the same hour, so the same trade does not pay
 there; and its standing charge is nearly 12p a day dearer.
 
@@ -149,22 +148,29 @@ The arithmetic above usually gets the planner there by itself, but "usually"
 is not a guarantee, so the peak was measured over the same 210 days with the
 forecast deliberately wrong:
 
-| | Days the peak was kept clear, before | after |
+| | Days the peak was kept clear | Bought in the peak |
 |---|---:|---:|
-| A perfect forecast | 210 of 210 | 210 of 210 |
-| The sun forecast 15 % high | 210 of 210 | 210 of 210 |
-| The sun forecast 15 % low | **208 of 210** | **210 of 210** |
-| The sun forecast 30 % high | **209 of 210** | **210 of 210** |
-| The sun forecast 30 % low | 210 of 210 | 210 of 210 |
-| The load forecast 15 % low | **207 of 210** | **210 of 210** |
-| The battery starting flat at the reserve every morning | 210 of 210 | 210 of 210 |
+| A perfect forecast | 210 of 210 | 0.00 kWh |
+| The sun forecast 15 % high | 210 of 210 | 0.00 kWh |
+| The sun forecast 15 % low | 210 of 210 | 0.00 kWh |
+| The sun forecast 30 % high | 210 of 210 | 0.00 kWh |
+| The sun forecast 30 % low | 210 of 210 | 0.00 kWh |
+| The load forecast 15 % low | 210 of 210 | 0.00 kWh |
 
-The "before" column is the planner on its own, with nothing but the objective.
-It let the grid in at the peak on up to three days a year - and by almost
-nothing: 0.03 kWh over the whole 210 days. The "after" column is the planner
-with the peak given to it as a constraint, which is what it is now: it may not
-take anything from the grid in those half hours, and it buys ahead of them
-instead.
+That is the planner with the peak given to it as a constraint, which is what
+it is now: it may not take anything from the grid in those half hours, and it
+buys ahead of them instead. On no day did the battery fail to cover the peak
+either, so the constraint never had to be dropped to keep the house supplied.
+The battery's state of charge is carried from one day to the next, as it is in
+the backtest.
+
+**An earlier measurement is worth keeping, because it says what the constraint
+is for.** With nothing but the objective - no constraint at all - the planner
+let the grid in at the peak on up to three days in 210, and by almost nothing:
+0.03 kWh over the whole period. That figure was measured before the discharge
+arithmetic was corrected and `tools/check_peak.py` no longer offers a way to
+run the planner without the constraint, so it has not been re-measured. It is
+kept here as the reason the constraint exists rather than as a current number.
 
 The constraint is not unconditional, and it is worth saying what it cannot do.
 The battery has 7.49 kWh above the 30 % floor; if the house needs more than
@@ -174,7 +180,7 @@ wrong about the *load* cannot be rescued by a constraint on the planner,
 because the planner does not know how wrong it is.
 
 ```bash
-python3 tools/check_peak.py --days 210 --pv-error -0.15
+python3 tools/check_peak.py --start 2026-05-01 --end 2026-11-26 --pv-error -0.15
 ```
 
 ## How much of it survives a bad forecast
@@ -185,26 +191,64 @@ and the plan it made was then played out against what actually happened.
 
 | Forecast error | Agile | Flux |
 |---|---:|---:|
-| none | 94.55p a day (100 %) | 121.61p a day (100 %) |
-| +15 % | 91.68p (97 %) | 116.61p (96 %) |
-| −15 % | 92.74p (98 %) | 116.87p (96 %) |
-| +30 % | 87.00p (92 %) | 112.09p (92 %) |
-| −30 % | 89.73p (95 %) | 109.20p (90 %) |
+| none | 84.08p a day (100 %) | 96.08p a day (100 %) |
+| +15 % | 81.62p (97 %) | 91.64p (95 %) |
+| −15 % | 83.29p (99 %) | 92.42p (96 %) |
+| +30 % | 77.87p (93 %) | 88.11p (92 %) |
+| −30 % | 81.59p (97 %) | 86.48p (90 %) |
 
-**A third of the forecast wrong still keeps 90 % of the saving.** The plan is
-not fragile: the trade it makes is a trade the *prices* make, and the prices
-are known exactly; the forecast only decides how much sun there is to sell.
+**A third of the forecast wrong still keeps 90 % of the saving on Flux**, and
+97 % on Agile. The plan is not fragile: the trade it makes is a trade the
+*prices* make, and the prices are known exactly; the forecast only decides
+how much sun there is to sell.
 
 There is a trap here that is worth naming. The shipped backtester has a
 forecast-error knob that scales the sun and the load it is given - and then
 uses the scaled figures for the baseline as well. That measures a *different
 world*, not a wrong forecast, and it shows: the saving it reports goes **up**
-when the sun is scaled up (Flux: 121.6p a day at no error, 123.5p at +15 %,
-124.1p at +30 %). A real forecast error cannot make the saving go up. The
+when the sun is scaled up (Flux: 96.1p a day at no error, 97.5p at +15 %,
+98.0p at +30 %). A real forecast error cannot make the saving go up. The
 error is applied here where it belongs - the planner is given a wrong
 forecast, and the plan it makes is then played out against what actually
-happened - and the saving goes down, as it should: 121.6p becomes 109.2p at
+happened - and the saving goes down, as it should: 96.1p becomes 86.5p at
 −30 %, a loss of a tenth.
+
+## The dump gate, and what it costs not to believe the forecast
+
+The gate is the one part of the plan that rests on the weather. When it does
+not believe the forecast it holds the dump back: every slot that was sending
+battery energy to the grid becomes a slot that keeps it. The backtester
+measures both ends of that, because the live gate decides from a model
+learned by watching the sky and settled days cannot rebuild it - so these are
+the two bounds, not two forecasts.
+
+| | saving a day | exported | from the battery | held back |
+|---|---:|---:|---:|---:|
+| **Agile**, forecast believed | 84.08p | 2,019 kWh | 1,172 kWh | 0 |
+| **Agile**, never believed | 65.15p | 944 kWh | 0 | 1,216 kWh |
+| **Flux**, forecast believed | 96.08p | 2,095 kWh | 1,216 kWh | 0 |
+| **Flux**, never believed | 34.97p | 853 kWh | 0 | 1,217 kWh |
+
+So the pessimistic end is a smaller gain and not a loss: 65p a day on Agile
+and 35p a day on Flux, against 84p and 96p when the forecast is believed.
+What the gate gives up is the arbitrage - the energy bought in the small hours
+to sell in the evening goes to the house instead of to the grid - and what it
+keeps is the sun's own surplus, which is exported whether the battery dumps or
+not.
+
+The held-back column comes to more than the battery exports when the forecast
+is believed, because a battery that is never emptied has more to sell on the
+days that follow: the plan keeps asking to dump energy the gate will not let
+it sell.
+
+**A fallback was tried and taken out.** For a while a veto fell back to the
+plan that would have been made if the forecast had promised no sun at all, on
+the reasoning that the energy sold at the Flux peak was bought in the small
+hours and the sky has no part in it. Measured over these 210 days it was a
+loss rather than a smaller gain - **−261.87p a day on Flux and −176.35p on
+Agile** - because a plan made without sun also throws away the solar that
+would have served the house. Holding the dump is blunt, and it does give up
+the Flux peak, but it does not invent a day without a roof on it.
 
 ## The weak points, stated plainly
 
@@ -228,7 +272,7 @@ Checked against the inverter's *hourly* register of house consumption on the
 | | Error |
 |---|---:|
 | Half hour by half hour, average | 0.16 kWh |
-| The evening peak half hour, average | 0.48 kWh |
+| The evening peak half hour, average | 0.49 kWh |
 | The worst half hour on any day | 1.6 kWh, in the 02:00–04:30 charging window |
 
 **The integration now learns its load from the same place.** The shipped
@@ -244,7 +288,8 @@ day.
 
 So the shape is good - a sixth of a kilowatt hour in the average half hour -
 and the worst case is the small hours, which is where the plan buys the
-energy it sells in the evening. The size of the arbitrage is uncertain byroughly that much: a few pence a day, not tens of pence.
+energy it sells in the evening. The size of the arbitrage is uncertain by
+roughly that much: a few pence a day, not tens of pence.
 
 Two more things worth knowing about the data, because they bound what any
 backtest of this house can claim:

@@ -151,7 +151,7 @@ def main() -> int:
               f"{lowest:>10.1f}% {highest:>11.1f}%")
     print("-" * 68)
     print(f"The battery's energy above the reserve is "
-          f"{(ceiling - floor) / planner.DISCHARGE_EFFICIENCY:.2f} kWh, so a")
+          f"{(ceiling - floor) * planner.DISCHARGE_EFFICIENCY:.2f} kWh, so a")
     print(f"full cycle can send that much to the grid.  The largest export")
     print(f"seen was {worst:.2f} kWh.")
     print()
