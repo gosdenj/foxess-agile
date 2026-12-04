@@ -1448,6 +1448,11 @@ same on the two tariffs (Flux's import standing charge is 47.47p a day,
 Agile's is 59.26p), the house would be **£51.01 in credit** under Flux and
 **would pay £183.91** under Agile.
 
+*Those figures predate a correction to the planner's discharge arithmetic and
+have not been re-measured; see the note at the top of `docs/BACKTEST.md`. The
+conclusion they support - that Flux is the better tariff - rests on the
+prices, which have not changed, but the amounts need measuring again.*
+
 The reason is the export peak. Flux pays **30.16p** between 16:00 and 19:00
 against an import of **16.09p** in the small hours, so a battery that buys
 overnight and sells in the evening makes about 11p a kWh net. Agile's export

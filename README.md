@@ -314,6 +314,11 @@ actually did. The full method, the data's weak points and the numbers are in
 | Saved, over 210 days | £198.57 | **£255.38** |
 | Saved, a day | 94.6p | **121.6p** |
 
+> These figures predate a correction to the planner's discharge arithmetic and
+> have not been re-measured since; see the note at the top of
+> [docs/BACKTEST.md](docs/BACKTEST.md). The prices and the reasoning below are
+> unaffected.
+
 Once the standing charges are counted - which are not the same on the two
 tariffs - the house would be **£51.01 in credit** under Flux and would **pay
 £183.91** under Agile.

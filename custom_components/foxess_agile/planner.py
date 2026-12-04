@@ -163,10 +163,14 @@ def step(b_in: float, load: float, pv: float, action: dict[str, Any],
         export = min(pv_left, export_kw * HALF_HOUR)
         pv_left -= export
     if mode == ACTION_DISCHARGE:
-        room = max(0.0, battery - floor) / eta_d
+        # What the battery can still give, measured at the grid: the energy
+        # above the floor, less the loss on the way out.  The loss has to be
+        # applied here and not to the drain below, or the model believes a
+        # kWh of battery becomes more than a kWh at the grid.
+        room = max(0.0, battery - floor) * eta_d
         to_grid = min(kw * HALF_HOUR, room)
         # The battery loses what it exported and the loss on the way out.
-        battery -= to_grid * eta_d
+        battery -= to_grid / eta_d
         export += to_grid
     export = min(export, export_kw * HALF_HOUR) if export_kw > 0 else 0.0
 
@@ -331,7 +335,19 @@ def plan(slots: list[dict], load_kwh: list[float], pv_kwh: list[float],
     reserve_kwh = params["capacity"] * params["reserve_soc"] / 100.0
 
     def _total(index: int) -> float:
-        """The cost of ending the window in this state."""
+        """The cost of ending the window in this state.
+
+        At a flat price this is the same for every state from the reserve to
+        the ceiling: a kWh sold now and a kWh kept to sell at the same price
+        later are the same trade, once the loss on the way out is counted on
+        both sides.  The program is then indifferent, and which state it
+        settles on is decided by the state of charge being worked out in
+        hundredths of a kilowatt hour - an action that lands between two
+        levels is credited at the nearer one, which is worth about a seventh
+        of a penny either way.  That is a rounding, not a preference, and it
+        does not touch the trades that matter: on Flux selling at the peak is
+        worth 28p a kWh of battery against 15p for keeping it.
+        """
         leftover = max(0.0, levels[index] - reserve_kwh)
         return costs[index] - leftover * DISCHARGE_EFFICIENCY * floor_price
 

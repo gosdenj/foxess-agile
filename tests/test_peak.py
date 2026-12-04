@@ -215,7 +215,12 @@ class ProtectedPlanTest(unittest.TestCase):
 
         The state of charge is worked out in steps, so a plan that arrives
         with the load covered and nothing to spare can still come up short
-        when it is played out.
+        when it is played out.  The margin is 0.05 kWh, and it is asked for on
+        *arrival* at every slot of the peak.
+
+        It is not asked for on departure.  The last slot of the peak may
+        discharge what is left above the reserve, because the house has
+        already been served by then and the reserve is not crossed.
         """
         slots = flux_day()
         band = set(peak_slots(slots))
@@ -231,9 +236,12 @@ class ProtectedPlanTest(unittest.TestCase):
                 slot["soc_end"] * CAPACITY / 100.0 - floor
                 + slot["import_kwh"],
                 -1e-6)
-        # And there is a margin: the battery is not left exactly on the
-        # reserve at the end of the peak.
-        self.assertGreater(result["slots"][sorted(band)[-1]]["soc_end"], 30.0)
+            # The state of charge is reported to a tenth of a percent, which
+            # is 0.012 kWh of this battery, so the check allows for that
+            # rounding as well as for the margin itself.
+            arrived = slot["soc_start"] * CAPACITY / 100.0
+            self.assertGreaterEqual(arrived - floor - load[index],
+                                    0.05 - 0.012)
 
 
 if __name__ == "__main__":

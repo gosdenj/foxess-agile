@@ -33,6 +33,16 @@ the inverter reconciles its own registers as the days pass - and the planner
 is the same code either way, which is checked by running a settled window
 twice and comparing the output byte for byte.
 
+> **These figures are out of date.** The planner's discharge arithmetic was
+> corrected after this run: it used to remove 0.94 kWh from the battery for
+> every kWh the grid received, when it should remove 1/0.94, so it believed
+> the round trip was lossless and that a full discharge would deliver 7.97 kWh
+> instead of 7.04 kWh. Every measured figure below - the savings, the import
+> and export totals, the battery's share of the export, the peak-clear counts
+> and the forecast-error table - was produced by the planner as it was before
+> that correction and has not been re-run. The prices, the tariff comparison
+> and the reasoning are unaffected; the numbers need measuring again.
+
 ## What it found
 
 | | Agile | Flux |
@@ -72,7 +82,7 @@ corrected run.
 ### A question the numbers raise
 
 The battery is 11.52 kWh with a 30 % reserve, so 7.49 kWh of it is available
-to send to the grid - about 7.97 kWh once the discharge losses are counted.
+to send to the grid - about 7.04 kWh once the discharge losses are counted.
 Yet the plan sends **11.88 kWh** to the grid on the brightest July days.
 
 That is not energy out of nowhere. On a 27 kWh day the array fills the

@@ -5,10 +5,10 @@ one action per half hour.  These tests pin down the behaviour the rest of the
 integration leans on - arbitrage, the reserve, the house always being served,
 and the gate that stops a dump being sold on an untrusted forecast.
 
-Three tests record behaviour that differs from the contract the planner was
-written against - a flat price that still sells, a value ladder that needs a
-house to bite, and a discharge that crosses the reserve.  Each of those
-docstrings quotes the contract and gives what the module does instead.
+One test records behaviour that differs from the contract the planner was
+written against: at a flat price the contract said the battery stays where it
+was, and the economics say selling and holding are worth exactly the same.
+Its docstring quotes the contract and gives what the module does instead.
 """
 
 import os
@@ -51,8 +51,14 @@ def plan(slots, load=None, pv=None, soc=0.0):
 
 
 def selling_plan():
-    """A plan that exports the battery to the grid."""
-    return plan([slot(0, 30, 30)], soc=5.0)
+    """A plan that exports the battery to the grid.
+
+    The export price has to beat the import price, or the trade is a genuine
+    indifference and the plan is free to hold instead: at a flat price a kWh
+    sold now and a kWh kept to sell at the same price later are worth exactly
+    the same once the loss on the way out is counted on both sides.
+    """
+    return plan([slot(0, 20, 30)], soc=5.0)
 
 
 class PlannerTest(unittest.TestCase):
@@ -75,19 +81,26 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(half_full["import_kwh"], 0.0)
         self.assertEqual(half_full["charged_kwh"], 0.0)
 
-    def test_a_flat_price_sells_the_surplus_above_the_reserve(self):
-        """CONTRACT DIVERGENCE: the contract says a flat price sells nothing.
+    def test_a_flat_price_is_a_genuine_indifference(self):
+        """At a flat price, selling and holding are worth exactly the same.
 
-        Contract: "With one slot at 30p on both sides, no load and no sun, the
-        plan neither imports nor exports.  The battery stays where it was."
+        The contract said: "With one slot at 30p on both sides, no load and no
+        sun, the plan neither imports nor exports.  The battery stays where it
+        was."
 
-        The module exports 2.1277 kWh: (5.0 - 3.0) kWh above the reserve,
-        shared out at 94 % efficiency.  Only the reserve stops it.
+        With the loss on the way out counted on both sides it is a tie.  A kWh
+        sold now earns 30p and costs 1/0.94 kWh of battery; a kWh kept is
+        credited at 0.94 x 30p for the same 1/0.94 kWh.  Every state from the
+        reserve to the ceiling scores the same, so what the plan does here is
+        decided by the state of charge being worked out in hundredths of a
+        kilowatt hour, not by anything economic.  What can be asserted is what
+        a flat price must never do: buy, and cross the reserve.
         """
         result = plan([slot(0, 30, 30)], soc=5.0)
         self.assertEqual(result["import_kwh"], 0.0)
-        self.assertGreater(result["export_kwh"], 0.0)
-        self.assertAlmostEqual(result["export_kwh"], 2.0 / 0.94, places=3)
+        self.assertEqual(result["charged_kwh"], 0.0)
+        self.assertGreaterEqual(result["slots"][0]["soc_end"],
+                                SETTINGS["reserve_soc"] - 0.05)
 
     def test_a_cheap_slot_before_an_expensive_one_is_arbitraged(self):
         """Cheap in, dear out: the plan buys in the cheap slot and sells later.
@@ -152,18 +165,40 @@ class PlannerTest(unittest.TestCase):
                                     SETTINGS["reserve_soc"] - 0.05)
 
     def test_a_discharge_stops_on_the_reserve(self):
-        """The reserve is the floor, and the round trip is paid for.
+        """The reserve is the floor, and the loss on the way out is paid for.
 
-        The battery holds 5 kWh and the reserve is 3 kWh.  Discharging to the
-        grid costs the battery what it exported *and* the loss on the way out,
-        so the 2 kWh above the reserve goes as 2.1277 kWh and the battery
-        finishes on the reserve, not below it.
+        The battery holds 5 kWh and the reserve is 3 kWh, so 2 kWh of it may
+        be spent.  The grid receives 94 % of what the battery gives, so those
+        2 kWh arrive as 1.88 kWh and the battery finishes on the reserve, not
+        below it.
+
+        The export price has to beat the import price for the discharge to be
+        worth making at all; at a flat price the trade is a tie.
         """
-        planned = plan([slot(0, 30, 30)], soc=5.0)["slots"][0]
+        planned = plan([slot(0, 20, 30)], soc=5.0)["slots"][0]
         self.assertEqual(planned["mode"], "discharge")
         self.assertGreaterEqual(planned["soc_end"], SETTINGS["reserve_soc"])
-        self.assertAlmostEqual(planned["soc_end"], SETTINGS["reserve_soc"],
-                               places=1)
+        # The state of charge is worked out in hundredths of a kilowatt hour
+        # and the end of the window is credited at the nearer of two levels,
+        # so the plan may stop a hair above the floor to collect the rounding.
+        # It never goes below it.
+        self.assertLess(planned["soc_end"], SETTINGS["reserve_soc"] + 0.2)
+        self.assertAlmostEqual(planned["to_grid_kwh"], 2.0 * 0.94, places=2)
+
+    def test_a_kwh_bought_and_sold_back_loses_the_round_trip(self):
+        """Charging and discharging together lose 0.94 x 0.94 of the energy.
+
+        This is the trade the whole planner rests on, and it is the one that
+        was wrong: the discharge used to remove 0.94 kWh from the battery for
+        every kWh the grid received, which made the round trip lossless and
+        told the planner it could sell 13 % more than the battery holds.
+        """
+        result = plan([slot(0, 5, 5), slot(1, 50, 50)], soc=3.0)
+        self.assertGreater(result["import_kwh"], 0.0)
+        # 0.94 x 0.94, written out rather than taken from the constants: the
+        # point of the test is the number, not that two names agree.
+        self.assertAlmostEqual(result["export_kwh"] / result["import_kwh"],
+                               0.8836, places=4)
 
     def test_the_house_is_never_left_in_the_dark(self):
         """A load the battery cannot cover is imported, never refused.
